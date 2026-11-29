@@ -69,7 +69,7 @@ class MainActivity : AppCompatActivity() {
             if (!window.__tapeOperatorLoaded) {
                 window.__tapeOperatorLoaded = true;
                 var s = document.createElement('script');
-                s.src = 'https://jsdelivr.net';
+                s.src = 'https://cdn.jsdelivr.net/gh/Kirlovon/Tape-Operator@main/tape-operator.user.js';
                 document.head.appendChild(s);
             }
 
@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
                     btn.innerText = '▶ СМОТРЕТЬ (ALLOHA)';
                     btn.style.cssText = 'position:fixed;bottom:32px;right:32px;z-index:999999;background:#ff5500;color:#fff;border:3px solid #fff;border-radius:14px;padding:16px 26px;font-size:20px;font-weight:bold;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,0.6);';
                     btn.onclick = function() {
-                        window.location.href = 'https://tapeop.dev' + kpId;
+                        window.location.href = 'https://tapeop.dev/movie' + kpId;
                     };
                     document.body.appendChild(btn);
                 }
