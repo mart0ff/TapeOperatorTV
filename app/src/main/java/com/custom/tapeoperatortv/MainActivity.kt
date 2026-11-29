@@ -5,14 +5,22 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.os.SystemClock
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -20,20 +28,69 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import java.io.ByteArrayInputStream
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var rootLayout: FrameLayout
-    private lateinit var webView: WebView
+    private lateinit var mainContainer: LinearLayout
+    private lateinit var tabBarScroll: HorizontalScrollView
+    private lateinit var tabBarContainer: LinearLayout
+    private lateinit var webContainer: FrameLayout
     private lateinit var cursorView: CursorOverlayView
+
+    private val tabs = mutableListOf<TabItem>()
+    private var activeTabIndex = -1
+
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
-    private var cursorX = 600f
-    private var cursorY = 350f
-    private val step = 30f
+    private var cursorX = 640f
+    private var cursorY = 360f
+    private var currentKeyCode = -1
+    private var holdTicks = 0
+    private var isPointerHand = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val prefs by lazy { getSharedPreferences("tapeop_prefs", Context.MODE_PRIVATE) }
+
+    private val moveRunnable = object : Runnable {
+        override fun run() {
+            if (currentKeyCode != -1) {
+                holdTicks++
+                val speed = (14f + holdTicks * 5.5f).coerceAtMost(58f)
+                when (currentKeyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        moveCursor(0f, -speed)
+                        if (customView == null && cursorY <= 55f) activeWebView()?.scrollBy(0, -90)
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        moveCursor(0f, speed)
+                        val h = activeTargetView()?.height ?: 720
+                        if (customView == null && cursorY >= h - 55f) activeWebView()?.scrollBy(0, 90)
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> moveCursor(-speed, 0f)
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> moveCursor(speed, 0f)
+                }
+                handler.postDelayed(this, 16L)
+            }
+        }
+    }
+
+    private val hideCursorRunnable = Runnable {
+        if (customView != null) {
+            cursorView.visibility = View.GONE
+        }
+    }
+
+    data class TabItem(
+        val webView: WebView,
+        var title: String
+    )
 
     private val adDomains = listOf(
         "doubleclick.net", "googleadservices.com", "googlesyndication.com",
@@ -47,8 +104,23 @@ class MainActivity : AppCompatActivity() {
 
     private val injectScript = """
         (function() {
-            window.open = function() { return null; };
+            // 1. Перехват открытия новых вкладок для оригинального флажка Tape Operator
+            window.open = function(url) {
+                if (url && typeof url === 'string' && url.indexOf('http') === 0) {
+                    if (window.AndroidBridge) {
+                        window.AndroidBridge.openNewTab(url);
+                    } else {
+                        window.location.href = url;
+                    }
+                }
+                return null;
+            };
+            window.GM_openInTab = function(url) {
+                window.open(url);
+            };
+            window.GM_info = { script: { version: '1.0' } };
 
+            // 2. Косметический AdBlock
             if (!document.getElementById('custom-adblock-style')) {
                 var style = document.createElement('style');
                 style.id = 'custom-adblock-style';
@@ -66,6 +138,7 @@ class MainActivity : AppCompatActivity() {
                 document.head.appendChild(style);
             }
 
+            // 3. Подключение оригинального скрипта Tape Operator (рисует родной синий флажок слева)
             if (!window.__tapeOperatorLoaded) {
                 window.__tapeOperatorLoaded = true;
                 var s = document.createElement('script');
@@ -73,29 +146,47 @@ class MainActivity : AppCompatActivity() {
                 document.head.appendChild(s);
             }
 
-            function ensureWatchButton() {
-                var match = window.location.pathname.match(/\/(film|series)\/(\d+)/);
-                var existing = document.getElementById('custom-tapeop-btn');
-                if (!match) {
-                    if (existing) existing.remove();
-                    return;
-                }
-                var kpId = match[2];
-                if (!existing) {
-                    var btn = document.createElement('button');
-                    btn.id = 'custom-tapeop-btn';
-                    btn.innerText = '▶ СМОТРЕТЬ (ALLOHA)';
-                    btn.style.cssText = 'position:fixed;bottom:32px;right:32px;z-index:999999;background:#ff5500;color:#fff;border:3px solid #fff;border-radius:14px;padding:16px 26px;font-size:20px;font-weight:bold;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,0.6);';
-                    btn.onclick = function() {
-                        window.location.href = 'https://tapeop.dev/movie' + kpId;
-                    };
-                    document.body.appendChild(btn);
-                }
+            // 4. Смена курсора (стрелка / указательный палец)
+            if (!window.__cursorTrackerAdded) {
+                window.__cursorTrackerAdded = true;
+                document.addEventListener('mousemove', function(e) {
+                    var el = document.elementFromPoint(e.clientX, e.clientY);
+                    var clickable = false;
+                    while (el && el !== document.body) {
+                        var tag = el.tagName;
+                        var style = window.getComputedStyle(el);
+                        if (tag === 'A' || tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'VIDEO' || el.onclick || style.cursor === 'pointer') {
+                            clickable = true;
+                            break;
+                        }
+                        el = el.parentElement;
+                    }
+                    if (window.AndroidBridge) {
+                        window.AndroidBridge.setPointerHand(clickable);
+                    }
+                }, {passive: true});
             }
-            setInterval(ensureWatchButton, 1000);
-            ensureWatchButton();
         })();
     """.trimIndent()
+
+    inner class JsBridge {
+        @JavascriptInterface
+        fun openNewTab(url: String) {
+            runOnUiThread {
+                createAndSelectTab(url)
+            }
+        }
+
+        @JavascriptInterface
+        fun setPointerHand(isHand: Boolean) {
+            if (isPointerHand != isHand) {
+                isPointerHand = isHand
+                runOnUiThread {
+                    cursorView.setHandMode(isHand)
+                }
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,13 +194,54 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         rootLayout = FrameLayout(this)
-        webView = WebView(this)
+        mainContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#141414"))
+        }
+
+        tabBarScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Color.parseColor("#1E1E1E"))
+        }
+        tabBarContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(8, 6, 8, 6)
+        }
+        tabBarScroll.addView(tabBarContainer)
+
+        webContainer = FrameLayout(this)
+
+        mainContainer.addView(
+            tabBarScroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        mainContainer.addView(
+            webContainer,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
         cursorView = CursorOverlayView(this)
 
-        webView.setInitialScale(80)
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        rootLayout.addView(mainContainer, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        rootLayout.addView(cursorView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        setContentView(rootLayout)
 
-        webView.settings.apply {
+        val lastUrl = prefs.getString("last_url", "https://www.kinopoisk.ru") ?: "https://kinopoisk.ru"
+        if (lastUrl != "https://www.kinopoisk.ru" && lastUrl.startsWith("http")) {
+            createAndSelectTab("https://www.kinopoisk.ru")
+            createAndSelectTab(lastUrl)
+        } else {
+            createAndSelectTab("https://www.kinopoisk.ru")
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createAndSelectTab(url: String) {
+        val wv = WebView(this)
+        wv.setInitialScale(85)
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+
+        wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
@@ -118,14 +250,47 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = true
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
         }
 
-        // Поддержка полноэкранного видео (Full Screen)
-        webView.webChromeClient = object : WebChromeClient() {
+        wv.addJavascriptInterface(JsBridge(), "AndroidBridge")
+
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val tempWebView = WebView(this@MainActivity)
+                tempWebView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                        val targetUrl = request?.url?.toString()
+                        if (!targetUrl.isNullOrEmpty()) {
+                            createAndSelectTab(targetUrl)
+                        }
+                        tempWebView.destroy()
+                        return true
+                    }
+                }
+                transport.webView = tempWebView
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                super.onReceivedTitle(view, title)
+                val tab = tabs.find { it.webView == view }
+                if (tab != null && !title.isNullOrBlank()) {
+                    tab.title = title
+                    renderTabBar()
+                }
+            }
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (customView != null) {
                     callback?.onCustomViewHidden()
@@ -133,7 +298,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 customView = view
                 customViewCallback = callback
-                webView.visibility = View.GONE
+                mainContainer.visibility = View.GONE
                 rootLayout.addView(
                     customView,
                     0,
@@ -142,6 +307,7 @@ class MainActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
+                resetCursorAutoHide()
             }
 
             override fun onHideCustomView() {
@@ -149,124 +315,234 @@ class MainActivity : AppCompatActivity() {
                 rootLayout.removeView(customView)
                 customView = null
                 customViewCallback?.onCustomViewHidden()
-                webView.visibility = View.VISIBLE
+                mainContainer.visibility = View.VISIBLE
+                handler.removeCallbacks(hideCursorRunnable)
+                cursorView.visibility = View.VISIBLE
             }
         }
 
-        webView.webViewClient = object : WebViewClient() {
+        wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
-                val url = request?.url?.toString()?.lowercase() ?: ""
-                if (adDomains.any { url.contains(it) }) {
+                val reqUrl = request?.url?.toString()?.lowercase() ?: ""
+                if (adDomains.any { reqUrl.contains(it) }) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return super.shouldInterceptRequest(view, request)
             }
 
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
+            override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                super.onPageFinished(view, pageUrl)
                 view?.evaluateJavascript(injectScript, null)
+                if (!pageUrl.isNullOrEmpty() && pageUrl.startsWith("http")) {
+                    prefs.edit().putString("last_url", pageUrl).apply()
+                }
             }
         }
 
-        rootLayout.addView(webView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        rootLayout.addView(cursorView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        setContentView(rootLayout)
+        val initialTitle = if (url.contains("tapeop.dev")) "Плеер (TapeOp)" else "Кинопоиск"
+        tabs.add(TabItem(wv, initialTitle))
+        webContainer.addView(wv, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        selectTab(tabs.size - 1)
+        wv.loadUrl(url)
+    }
 
-        webView.loadUrl("https://kinopoisk.ru")
+    private fun selectTab(index: Int) {
+        if (index !in tabs.indices) return
+        activeTabIndex = index
+        for (i in tabs.indices) {
+            tabs[i].webView.visibility = if (i == index) View.VISIBLE else View.GONE
+        }
+        val currentUrl = tabs[index].webView.url
+        if (!currentUrl.isNullOrEmpty() && currentUrl.startsWith("http")) {
+            prefs.edit().putString("last_url", currentUrl).apply()
+        }
+        renderTabBar()
+    }
+
+    private fun closeTab(index: Int) {
+        if (tabs.size <= 1 || index !in tabs.indices) return
+        val removed = tabs.removeAt(index)
+        webContainer.removeView(removed.webView)
+        removed.webView.destroy()
+        val nextIndex = (index - 1).coerceAtLeast(0)
+        selectTab(nextIndex)
+    }
+
+    private fun renderTabBar() {
+        tabBarContainer.removeAllViews()
+        for (i in tabs.indices) {
+            val isSelected = i == activeTabIndex
+            val tabBox = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(18, 8, 14, 8)
+                setBackgroundColor(if (isSelected) Color.parseColor("#FF5500") else Color.parseColor("#2E2E2E"))
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, 0, 8, 0)
+                layoutParams = lp
+            }
+
+            val titleTv = TextView(this).apply {
+                text = tabs[i].title
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                maxLines = 1
+                maxWidth = 260
+                ellipsize = TextUtils.TruncateAt.END
+                setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                setOnClickListener { selectTab(i) }
+            }
+            tabBox.addView(titleTv)
+
+            if (tabs.size > 1) {
+                val closeTv = TextView(this).apply {
+                    text = "  ✕"
+                    setTextColor(Color.WHITE)
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setOnClickListener { closeTab(i) }
+                }
+                tabBox.addView(closeTv)
+            }
+
+            tabBarContainer.addView(tabBox)
+        }
+
+        val newTabBtn = TextView(this).apply {
+            text = " + "
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(16, 6, 16, 6)
+            setBackgroundColor(Color.parseColor("#2E2E2E"))
+            setOnClickListener { createAndSelectTab("https://www.kinopoisk.ru") }
+        }
+        tabBarContainer.addView(newTabBtn)
+    }
+
+    private fun activeWebView(): WebView? = if (activeTabIndex in tabs.indices) tabs[activeTabIndex].webView else null
+    private fun activeTargetView(): View? = customView ?: activeWebView()
+
+    private fun resetCursorAutoHide() {
+        cursorView.visibility = View.VISIBLE
+        handler.removeCallbacks(hideCursorRunnable)
+        if (customView != null) {
+            handler.postDelayed(hideCursorRunnable, 3000L)
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        val isDpadDir = code == KeyEvent.KEYCODE_DPAD_UP ||
+                code == KeyEvent.KEYCODE_DPAD_DOWN ||
+                code == KeyEvent.KEYCODE_DPAD_LEFT ||
+                code == KeyEvent.KEYCODE_DPAD_RIGHT
+
         if (event.action == KeyEvent.ACTION_DOWN) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    moveCursor(0f, -step)
-                    if (customView == null && cursorY <= 60f) webView.scrollBy(0, -120)
-                    return true
+            resetCursorAutoHide()
+            if (isDpadDir) {
+                if (currentKeyCode != code) {
+                    currentKeyCode = code
+                    holdTicks = 0
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            moveCursor(0f, -14f)
+                            if (customView == null && cursorY <= 55f) activeWebView()?.scrollBy(0, -90)
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            moveCursor(0f, 14f)
+                            val h = activeTargetView()?.height ?: 720
+                            if (customView == null && cursorY >= h - 55f) activeWebView()?.scrollBy(0, 90)
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> moveCursor(-14f, 0f)
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> moveCursor(14f, 0f)
+                    }
+                    handler.removeCallbacks(moveRunnable)
+                    handler.postDelayed(moveRunnable, 160L)
                 }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    moveCursor(0f, step)
-                    if (customView == null && cursorY >= webView.height - 60f) webView.scrollBy(0, 120)
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    moveCursor(-step, 0f)
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    moveCursor(step, 0f)
-                    return true
-                }
+                return true
+            }
+
+            when (code) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                     simulateClick(cursorX, cursorY)
                     return true
                 }
                 KeyEvent.KEYCODE_BACK -> {
                     if (customView != null) {
-                        webView.webChromeClient?.onHideCustomView()
+                        activeWebView()?.webChromeClient?.onHideCustomView()
                         return true
                     }
-                    if (webView.canGoBack()) {
-                        webView.goBack()
+                    val wv = activeWebView()
+                    if (wv != null && wv.canGoBack()) {
+                        wv.goBack()
+                        return true
+                    }
+                    if (tabs.size > 1) {
+                        closeTab(activeTabIndex)
                         return true
                     }
                 }
             }
+        } else if (event.action == KeyEvent.ACTION_UP && isDpadDir) {
+            currentKeyCode = -1
+            holdTicks = 0
+            handler.removeCallbacks(moveRunnable)
+            return true
         }
         return super.dispatchKeyEvent(event)
     }
 
-    private fun activeTargetView(): View = customView ?: webView
-
     private fun moveCursor(dx: Float, dy: Float) {
-        val target = activeTargetView()
-        val maxW = (target.width - 10).coerceAtLeast(10).toFloat()
-        val maxH = (target.height - 10).coerceAtLeast(10).toFloat()
-        cursorX = (cursorX + dx).coerceIn(10f, maxW)
-        cursorY = (cursorY + dy).coerceIn(10f, maxH)
+        val maxW = (rootLayout.width - 6).coerceAtLeast(10).toFloat()
+        val maxH = (rootLayout.height - 6).coerceAtLeast(10).toFloat()
+        cursorX = (cursorX + dx).coerceIn(4f, maxW)
+        cursorY = (cursorY + dy).coerceIn(4f, maxH)
         cursorView.updatePosition(cursorX, cursorY)
 
-        // Пробуждаем панель управления плеера движением мыши
-        val now = SystemClock.uptimeMillis()
-        val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, cursorX, cursorY, 0).apply {
-            source = InputDevice.SOURCE_MOUSE
+        val target = activeTargetView() ?: return
+        val loc = IntArray(2)
+        target.getLocationOnScreen(loc)
+        val localX = cursorX - loc[0]
+val localY = cursorY - loc[1]
+
+        if (localX >= 0 && localY >= 0) {
+            val now = SystemClock.uptimeMillis()
+            val hover = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, localX, localY, 0).apply {
+                source = InputDevice.SOURCE_MOUSE
+            }
+            target.dispatchGenericMotionEvent(hover)
+            hover.recycle()
         }
-        target.dispatchGenericMotionEvent(hover)
-        hover.recycle()
     }
 
     private fun simulateClick(x: Float, y: Float) {
-        val target = activeTargetView()
         val downTime = SystemClock.uptimeMillis()
-
-        val hover = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_HOVER_MOVE, x, y, 0).apply {
-            source = InputDevice.SOURCE_MOUSE
-        }
-        target.dispatchGenericMotionEvent(hover)
-        hover.recycle()
-
-        val downEvent = MotionEvent.obtain(downTime, downTime + 10, MotionEvent.ACTION_DOWN, x, y, 0)
+        val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
         val upEvent = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0)
-        target.dispatchTouchEvent(downEvent)
-        target.dispatchTouchEvent(upEvent)
+        rootLayout.dispatchTouchEvent(downEvent)
+        rootLayout.dispatchTouchEvent(upEvent)
         downEvent.recycle()
         upEvent.recycle()
     }
 
     inner class CursorOverlayView(context: Context) : View(context) {
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FF5500")
+            color = Color.WHITE
             style = Paint.Style.FILL
         }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = 4f
+            strokeWidth = 2.2f
+            strokeJoin = Paint.Join.ROUND
         }
-        private var cx = 600f
-        private var cy = 350f
+        private var cx = 640f
+        private var cy = 360f
+        private var handMode = false
 
         fun updatePosition(x: Float, y: Float) {
             cx = x
@@ -274,10 +550,41 @@ class MainActivity : AppCompatActivity() {
             invalidate()
         }
 
+        fun setHandMode(isHand: Boolean) {
+            handMode = isHand
+            invalidate()
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            canvas.drawCircle(cx, cy, 14f, fillPaint)
-            canvas.drawCircle(cx, cy, 14f, strokePaint)
+            canvas.save()
+            canvas.translate(cx, cy)
+            val path = Path()
+            if (!handMode) {
+                path.moveTo(0f, 0f)
+                path.lineTo(0f, 18f)
+                path.lineTo(4.5f, 13.8f)
+                path.lineTo(8f, 20.5f)
+                path.lineTo(10.5f, 19.3f)
+                path.lineTo(7f, 12.6f)
+                path.lineTo(13f, 12.6f)
+                path.close()
+            } else {
+                path.moveTo(4f, 0f)
+                path.lineTo(7f, 0f)
+                path.lineTo(7f, 8f)
+                path.lineTo(14f, 8f)
+                path.lineTo(14f, 15f)
+                path.lineTo(11f, 20f)
+                path.lineTo(3f, 20f)
+                path.lineTo(0f, 13f)
+                path.lineTo(2f, 11f)
+                path.lineTo(4f, 13f)
+                path.close()
+            }
+            canvas.drawPath(path, fillPaint)
+            canvas.drawPath(path, strokePaint)
+            canvas.restore()
         }
     }
 }
