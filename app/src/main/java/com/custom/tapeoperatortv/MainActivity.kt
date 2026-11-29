@@ -218,9 +218,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-            }
-        }
-    
+            }    
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
