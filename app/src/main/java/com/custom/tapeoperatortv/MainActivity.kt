@@ -163,6 +163,38 @@ class MainActivity : AppCompatActivity() {
             window.GM_getValue = window.GM.getValue;
             window.GM_deleteValue = window.GM.deleteValue;
             window.GM_openInTab = window.GM.openInTab;
+
+            // Встроенный синий флажок слева с поиском в Wikidata через AndroidBridge
+            function ensureTapeOperatorFlag() {
+                if (window.location.hostname.indexOf('kinopoisk') === -1) return;
+                var match = window.location.pathname.match(/\/(film|series)\/(\d+)/);
+                var existing = document.getElementById('to-native-flag');
+                if (!match) {
+                    if (existing) existing.remove();
+                    return;
+                }
+                var mediaType = match[1] === 'series' ? 'tv' : 'movie';
+                var kpId = match[2];
+                if (!existing) {
+                    var flag = document.createElement('div');
+                    flag.id = 'to-native-flag';
+                    flag.title = 'Смотреть в Tape Operator';
+                    flag.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><line x1="8" y1="14" x2="16" y2="14"/></svg>';
+                    flag.style.cssText = 'position:fixed;top:115px;left:0;z-index:2147483647;width:46px;height:46px;background:#375a7f;border-radius:0 10px 10px 0;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:2px 4px 12px rgba(0,0,0,0.5);';
+                    flag.onclick = function(e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        flag.style.background = '#ff5500';
+                        var cleanTitle = document.title.replace(/— Кинопоиск.*/i, '').trim();
+                        if (window.AndroidBridge && window.AndroidBridge.launchTapeOperator) {
+                            window.AndroidBridge.launchTapeOperator(kpId, mediaType, cleanTitle);
+                        }
+                    };
+                    document.body.appendChild(flag);
+                }
+            }
+            setInterval(ensureTapeOperatorFlag, 800);
+            ensureTapeOperatorFlag();
             
             // 4. Смена курсора (стрелка / указательный палец)
             if (!window.__cursorTrackerAdded) {
@@ -217,6 +249,39 @@ class MainActivity : AppCompatActivity() {
                     cursorView.setHandMode(isHand)
                 }
             }
+        }
+         @JavascriptInterface
+        fun launchTapeOperator(kpId: String, mediaType: String, title: String) {
+            Thread {
+                var finalId = kpId
+                try {
+                    val sparql = "SELECT ?item WHERE { ?item wdt:P2603 \"$kpId\" . } LIMIT 1"
+                    val queryUrl = "https://query.wikidata.org/sparql?format=json&query=" +
+                            java.net.URLEncoder.encode(sparql, "UTF-8")
+                    val conn = java.net.URL(queryUrl).openConnection() as java.net.HttpURLConnection
+                    conn.setRequestProperty("User-Agent", "TapeOperatorTV/1.0")
+                    conn.connectTimeout = 5000
+                    conn.readTimeout = 5000
+                    val response = conn.inputStream.bufferedReader().readText()
+                    val qMatch = Regex("entity/Q(\\d+)").find(response)
+                    if (qMatch != null) {
+                        finalId = qMatch.groupValues[1]
+                    }
+                } catch (_: Exception) {}
+
+                val jsonPayload = org.json.JSONObject().apply {
+                    put("id", finalId)
+                    put("kinopoisk", kpId)
+                    put("type", mediaType)
+                    put("title", title)
+                }.toString()
+
+                prefs.edit().putString("gm_movie-data", jsonPayload).apply()
+
+                runOnUiThread {
+                    createAndSelectTab("https://tapeop.dev/?movie=$finalId")
+                }
+            }.start()
         }
             }    
 
