@@ -240,3 +240,44 @@ class MainActivity : AppCompatActivity() {
     private fun simulateClick(x: Float, y: Float) {
         val target = activeTargetView()
         val downTime = SystemClock.uptimeMillis()
+
+        val hover = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_HOVER_MOVE, x, y, 0).apply {
+            source = InputDevice.SOURCE_MOUSE
+        }
+        target.dispatchGenericMotionEvent(hover)
+        hover.recycle()
+
+        val downEvent = MotionEvent.obtain(downTime, downTime + 10, MotionEvent.ACTION_DOWN, x, y, 0)
+        val upEvent = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0)
+        target.dispatchTouchEvent(downEvent)
+        target.dispatchTouchEvent(upEvent)
+        downEvent.recycle()
+        upEvent.recycle()
+    }
+
+    inner class CursorOverlayView(context: Context) : View(context) {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FF5500")
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        }
+        private var cx = 600f
+        private var cy = 350f
+
+        fun updatePosition(x: Float, y: Float) {
+            cx = x
+            cy = y
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            canvas.drawCircle(cx, cy, 14f, fillPaint)
+            canvas.drawCircle(cx, cy, 14f, strokePaint)
+        }
+    }
+}
