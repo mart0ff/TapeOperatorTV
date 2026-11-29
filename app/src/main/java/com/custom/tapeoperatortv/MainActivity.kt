@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             if (currentKeyCode != -1) {
                 holdTicks++
-                val speed = (14f + holdTicks * 5.5f).coerceAtMost(58f)
+                val speed = (5f + holdTicks * 0.6f).coerceAtMost(13f)
                 when (currentKeyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> {
                         moveCursor(0f, -speed)
@@ -76,7 +76,7 @@ class MainActivity : AppCompatActivity() {
                     KeyEvent.KEYCODE_DPAD_LEFT -> moveCursor(-speed, 0f)
                     KeyEvent.KEYCODE_DPAD_RIGHT -> moveCursor(speed, 0f)
                 }
-                handler.postDelayed(this, 16L)
+                handler.postDelayed(this, 24L)
             }
         }
     }
@@ -138,13 +138,39 @@ class MainActivity : AppCompatActivity() {
                 document.head.appendChild(style);
             }
 
-            // 3. Подключение оригинального скрипта Tape Operator (рисует родной синий флажок слева)
-            if (!window.__tapeOperatorLoaded) {
-                window.__tapeOperatorLoaded = true;
-                var s = document.createElement('script');
-                s.src = 'https://cdn.jsdelivr.net/gh/Kirlovon/Tape-Operator@main/tape-operator.user.js';
-                document.head.appendChild(s);
+                       // 3. Встроенный фирменный флажок Tape Operator слева (работает без внешних запросов)
+            function ensureTapeOperatorFlag() {
+                if (window.location.hostname.indexOf('kinopoisk') === -1) return;
+                var match = window.location.pathname.match(/\/(film|series)\/(\d+)/);
+                var existing = document.getElementById('to-native-flag');
+                if (!match) {
+                    if (existing) existing.remove();
+                    return;
+                }
+                var kpId = match.pop();
+                if (!existing) {
+                    var flag = document.createElement('div');
+                    flag.id = 'to-native-flag';
+                    flag.title = 'Смотреть в Tape Operator';
+                    flag.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><line x1="8" y1="14" x2="16" y2="14"/></svg>';
+                    flag.style.cssText = 'position:fixed;top:115px;left:0;z-index:2147483647;width:46px;height:46px;background:#375a7f;border-radius:0 10px 10px 0;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:2px 4px 12px rgba(0,0,0,0.5);transition:width 0.2s;';
+                    flag.onmouseenter = function() { flag.style.width = '54px'; flag.style.background = '#4672a0'; };
+                    flag.onmouseleave = function() { flag.style.width = '46px'; flag.style.background = '#375a7f'; };
+                    flag.onclick = function(e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        var targetUrl = 'https://tapeop.dev/?movie=' + kpId;
+                        if (window.AndroidBridge) {
+                            window.AndroidBridge.openNewTab(targetUrl);
+                        } else {
+                            window.location.href = targetUrl;
+                        }
+                    };
+                    document.body.appendChild(flag);
+                }
             }
+            setInterval(ensureTapeOperatorFlag, 800);
+            ensureTapeOperatorFlag();
 
             // 4. Смена курсора (стрелка / указательный палец)
             if (!window.__cursorTrackerAdded) {
@@ -559,6 +585,7 @@ val localY = cursorY - loc[1]
             super.onDraw(canvas)
             canvas.save()
             canvas.translate(cx, cy)
+            canvas.scale(1.85f, 1.85f)
             val path = Path()
             if (!handMode) {
                 path.moveTo(0f, 0f)
