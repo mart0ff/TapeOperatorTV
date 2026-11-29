@@ -358,6 +358,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+          }    
         val initialTitle = if (url.contains("tapeop.dev")) "Плеер (TapeOp)" else "Кинопоиск"
         tabs.add(TabItem(wv, initialTitle))
         webContainer.addView(wv, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
