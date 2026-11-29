@@ -195,6 +195,23 @@ class MainActivity : AppCompatActivity() {
             }
             setInterval(ensureTapeOperatorFlag, 800);
             ensureTapeOperatorFlag();
+             // Автоматическая передача данных фильма на странице tapeop.dev (в обход блокировки внешнего CDN)
+            if (window.location.hostname.indexOf('tapeop.dev') !== -1) {
+                setTimeout(function() {
+                    if (window.AndroidBridge && window.AndroidBridge.gmGet) {
+                        var raw = window.AndroidBridge.gmGet('movie-data');
+                        if (raw && raw !== 'null') {
+                            try {
+                                var mData = JSON.parse(raw);
+                                window.postMessage({ type: 'TAPE_OPERATOR_INIT', data: mData, payload: mData }, '*');
+                                if (typeof window.initPlayer === 'function') {
+                                    window.initPlayer(mData);
+                                }
+                            } catch(e) {}
+                        }
+                    }
+                }, 400);
+            }
             
             // 4. Смена курсора (стрелка / указательный палец)
             if (!window.__cursorTrackerAdded) {
@@ -436,16 +453,20 @@ class MainActivity : AppCompatActivity() {
                 if (!pageUrl.isNullOrEmpty() && pageUrl.startsWith("http")) {
                     prefs.edit().putString("last_url", pageUrl).apply()
                     // Загружаем оригинальный скрипт Tape Operator на стороне Android (в обход CSP Кинопоиска)
-                    if (pageUrl.contains("kinopoisk.ru") || pageUrl.contains("tapeop.dev")) {
+                   if (pageUrl.contains("kinopoisk.ru") || pageUrl.contains("tapeop.dev")) {
                         Thread {
                             try {
-                                val scriptCode = java.net.URL("https://cdn.jsdelivr.net/gh/Kirlovon/Tape-Operator@main/tape-operator.user.js").readText()
+                                val scriptCode = try {
+                                    java.net.URL("https://cdn.jsdelivr.net/gh/Kirlovon/Tape-Operator@main/tape-operator.user.js").readText()
+                                } catch (_: Exception) {
+                                    java.net.URL("https://raw.githubusercontent.com/Kirlovon/Tape-Operator/main/tape-operator.user.js").readText()
+                                }
                                 runOnUiThread {
                                     view?.evaluateJavascript(scriptCode, null)
                                 }
                             } catch (_: Exception) {}
                         }.start()
-                    }
+                    } 
                 }
             }
           }    
