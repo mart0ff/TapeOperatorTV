@@ -134,15 +134,26 @@ class MainActivity : AppCompatActivity() {
                 document.head.appendChild(style);
             }
 
-         // 3. Прослойка GM API для оригинального скрипта Tape Operator (передача данных между вкладками)
+         // 3. Общая память GM API через AndroidBridge (единая для Кинопоиска и tapeop.dev)
             window.GM = window.GM || {
                 info: { script: { version: '2.4.1' } },
-                setValue: function(k, v) { localStorage.setItem('gm_' + k, JSON.stringify(v)); return Promise.resolve(); },
-                getValue: function(k, d) {
-                    var val = localStorage.getItem('gm_' + k);
-                    return Promise.resolve(val !== null ? JSON.parse(val) : d);
+                setValue: function(k, v) {
+                    if (window.AndroidBridge) window.AndroidBridge.gmSet(k, JSON.stringify(v));
+                    return Promise.resolve();
                 },
-                deleteValue: function(k) { localStorage.removeItem('gm_' + k); return Promise.resolve(); },
+                getValue: function(k, d) {
+                    if (window.AndroidBridge) {
+                        var raw = window.AndroidBridge.gmGet(k);
+                        if (raw && raw !== 'null') {
+                            try { return Promise.resolve(JSON.parse(raw)); } catch(e) {}
+                        }
+                    }
+                    return Promise.resolve(d);
+                },
+                deleteValue: function(k) {
+                    if (window.AndroidBridge) window.AndroidBridge.gmDelete(k);
+                    return Promise.resolve();
+                },
                 openInTab: function(url) {
                     if (window.AndroidBridge) window.AndroidBridge.openNewTab(url);
                     else window.location.href = url;
@@ -152,7 +163,7 @@ class MainActivity : AppCompatActivity() {
             window.GM_getValue = window.GM.getValue;
             window.GM_deleteValue = window.GM.deleteValue;
             window.GM_openInTab = window.GM.openInTab;
-
+            
             // 4. Смена курсора (стрелка / указательный палец)
             if (!window.__cursorTrackerAdded) {
                 window.__cursorTrackerAdded = true;
@@ -185,12 +196,28 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun gmSet(key: String, valueJson: String) {
+            prefs.edit().putString("gm_$key", valueJson).apply()
+        }
+
+        @JavascriptInterface
+        fun gmGet(key: String): String? {
+            return prefs.getString("gm_$key", null)
+        }
+
+        @JavascriptInterface
+        fun gmDelete(key: String) {
+            prefs.edit().remove("gm_$key").apply()
+        }
+         @JavascriptInterface
         fun setPointerHand(isHand: Boolean) {
             if (isPointerHand != isHand) {
                 isPointerHand = isHand
                 runOnUiThread {
                     cursorView.setHandMode(isHand)
                 }
+            }
+        }
             }
         }
     }
