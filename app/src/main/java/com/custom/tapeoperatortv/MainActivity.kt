@@ -175,7 +175,8 @@ class MainActivity : AppCompatActivity() {
             window.GM_getResourceURL = function() {
     return 'data:image/svg+xml;utf8,<svg xmlns="http://w3.org" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><line x1="8" y1="14" x2="16" y2="14"/></svg>';
 };
-            
+         window.GM_info = window.GM.info;
+         window.unsafeWindow = window;         
             // 4. Смена курсора (стрелка / указательный палец)
             if (!window.__cursorTrackerAdded) {
                 window.__cursorTrackerAdded = true;
@@ -256,7 +257,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val bytes = assets.open("tape-operator.user.js").readBytes()
                     val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                    activeWebView()?.evaluateJavascript("eval(decodeURIComponent(escape(atob('$b64'))));", null)
+                    activeWebView()?.evaluateJavascript("try { eval(decodeURIComponent(escape(atob('$b64')))); } catch(e) { alert('TO: ' + e.message); }", null)
                 } catch (_: Exception) {}
             }
         }   }    
@@ -416,7 +417,7 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val bytes = assets.open("tape-operator.user.js").readBytes()
                             val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                            view?.evaluateJavascript("eval(decodeURIComponent(escape(atob('$b64'))));", null)
+                            view?.evaluateJavascript("try { eval(decodeURIComponent(escape(atob('$b64')))); } catch(e) { alert('TO: ' + e.message); }", null)
                         } catch (_: Exception) {}
                     }
                 }
