@@ -60,6 +60,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         WebView.setWebContentsDebuggingEnabled(true)
+
         prefs = getSharedPreferences("tape_operator_prefs", Context.MODE_PRIVATE)
 
         rootLayout = FrameLayout(this).apply {
@@ -136,8 +137,8 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(mainColumn)
 
         cursorView = ImageView(this).apply {
-            setImageBitmap(createArrowCursorBitmap(false))
-            layoutParams = FrameLayout.LayoutParams(48, 48)
+            setImageBitmap(createArrowCursorBitmap(Color.WHITE))
+            layoutParams = FrameLayout.LayoutParams(42, 42)
             elevation = 100f
         }
         rootLayout.addView(cursorView)
@@ -153,31 +154,36 @@ class MainActivity : AppCompatActivity() {
         createAndSelectTab("https://www.kinopoisk.ru/")
     }
 
-    private fun createArrowCursorBitmap(isHand: Boolean): Bitmap {
+    private fun createArrowCursorBitmap(fillColor: Int): Bitmap {
         val size = 48
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+
         val path = Path().apply {
             moveTo(4f, 4f)
-            lineTo(4f, 36f)
-            lineTo(13f, 28f)
-            lineTo(20f, 42f)
-            lineTo(26f, 39f)
-            lineTo(19f, 25f)
-            lineTo(31f, 25f)
+            lineTo(4f, 38f)
+            lineTo(13f, 29f)
+            lineTo(20f, 44f)
+            lineTo(26f, 41f)
+            lineTo(19f, 26f)
+            lineTo(31f, 26f)
             close()
         }
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
-            style = Paint.Style.FILL
-        }
+
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = 2.5f
+            strokeWidth = 3.5f
+            color = Color.BLACK
+            strokeJoin = Paint.Join.ROUND
         }
-        canvas.drawPath(path, fillPaint)
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = fillColor
+        }
+
         canvas.drawPath(path, strokePaint)
+        canvas.drawPath(path, fillPaint)
         return bmp
     }
 
@@ -190,18 +196,45 @@ class MainActivity : AppCompatActivity() {
         cursorView.y = cursorY
     }
 
+    private fun performSingleHttpGet(targetUrl: String): String {
+        return try {
+            val conn = URL(targetUrl).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
+            conn.setRequestProperty("Origin", "https://tapeop.dev")
+            conn.setRequestProperty("Referer", "https://tapeop.dev/")
+            conn.connectTimeout = 9000
+            conn.readTimeout = 9000
+            val code = conn.responseCode
+            if (code in 200..299) {
+                conn.inputStream.bufferedReader().readText()
+            } else {
+                ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     inner class JsBridge {
         @JavascriptInterface
         fun gmSet(key: String, value: String) {
             prefs.edit().putString("gm_$key", value).apply()
-            if (value.contains("kinopoisk") || value.contains("movie") || value.contains("tv")) {
+            if (value.contains("kinopoisk") || value.contains("title")) {
                 prefs.edit().putString("gm_last_movie_payload", value).apply()
             }
         }
 
         @JavascriptInterface
         fun gmGet(key: String): String {
-            return prefs.getString("gm_$key", "null") ?: "null"
+            val direct = prefs.getString("gm_$key", null)
+            if (!direct.isNullOrEmpty() && direct != "null") return direct
+            if (key == "movie-data") {
+                return prefs.getString("gm_last_movie_payload", "null") ?: "null"
+            }
+            return "null"
         }
 
         @JavascriptInterface
@@ -221,33 +254,20 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isPointerHand != isHand) {
                     isPointerHand = isHand
-                    cursorView.setImageBitmap(createArrowCursorBitmap(isHand))
+                    cursorView.setImageBitmap(
+                        createArrowCursorBitmap(if (isHand) Color.parseColor("#FF5500") else Color.WHITE)
+                    )
                 }
             }
         }
 
         @JavascriptInterface
         fun gmFetch(url: String): String {
-            val urlsToTry = mutableListOf(url)
+            val primary = performSingleHttpGet(url)
+            if (primary.isNotEmpty()) return primary
             if (url.contains("api.kinobox.tv")) {
-                urlsToTry.add(url.replace("api.kinobox.tv", "kinobox.tv"))
-            }
-            for (targetUrl in urlsToTry) {
-                try {
-                    val conn = URL(targetUrl).openConnection() as HttpURLConnection
-                    conn.instanceFollowRedirects = true
-                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                    conn.setRequestProperty("Accept", "application/json, text/plain, */*")
-                    conn.setRequestProperty("Origin", "https://tapeop.dev")
-                    conn.setRequestProperty("Referer", "https://tapeop.dev/")
-                    conn.connectTimeout = 9000
-                    conn.readTimeout = 9000
-                    val code = conn.responseCode
-                    if (code in 200..299) {
-                        val text = conn.inputStream.bufferedReader().readText()
-                        if (text.isNotBlank()) return text
-                    }
-                } catch (_: Exception) {}
+                val mirrorUrl = url.replace("https://api.kinobox.tv", "https://kinobox.tv")
+                return performSingleHttpGet(mirrorUrl)
             }
             return ""
         }
@@ -260,12 +280,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildEnvScript(): String {
+    private fun buildEarlyEnvScript(): String {
         return """
             (function() {
-                if (window.__toEnvInstalled) return;
-                window.__toEnvInstalled = true;
-
                 if (!Array.prototype.at) {
                     Array.prototype.at = function(n) {
                         n = Math.trunc(n) || 0;
@@ -283,27 +300,33 @@ class MainActivity : AppCompatActivity() {
                     };
                 }
 
-                var origFetch = window.fetch;
-                window.fetch = function(input, init) {
-                    var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
-                    if (u.indexOf('kinobox.tv') !== -1 && window.AndroidBridge && window.AndroidBridge.gmFetch) {
-                        return new Promise(function(resolve, reject) {
-                            setTimeout(function() {
-                                var body = window.AndroidBridge.gmFetch(u);
-                                if (body && body.length > 0) {
-                                    resolve(new Response(body, {
-                                        status: 200,
-                                        statusText: 'OK',
-                                        headers: { 'Content-Type': 'application/json' }
-                                    }));
-                                } else {
-                                    reject(new TypeError('Failed to fetch from gmFetch'));
-                                }
-                            }, 10);
-                        });
-                    }
-                    return origFetch.apply(this, arguments);
-                };
+                if (!window.__toFetchHooked && typeof window.fetch === 'function') {
+                    window.__toFetchHooked = true;
+                    var origFetch = window.fetch;
+                    window.fetch = function(input, init) {
+                        var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                        if (reqUrl.indexOf('kinobox.tv') !== -1 && window.AndroidBridge && window.AndroidBridge.gmFetch) {
+                            return new Promise(function(resolve, reject) {
+                                setTimeout(function() {
+                                    var body = window.AndroidBridge.gmFetch(reqUrl);
+                                    if (body && body.length > 0) {
+                                        resolve(new Response(body, {
+                                            status: 200,
+                                            statusText: 'OK',
+                                            headers: { 'Content-Type': 'application/json; charset=utf-8' }
+                                        }));
+                                    } else {
+                                        reject(new TypeError('Failed to fetch from kinobox mirror'));
+                                    }
+                                }, 15);
+                            });
+                        }
+                        return origFetch.apply(this, arguments);
+                    };
+                }
+
+                if (window.__toEnvInstalled) return;
+                window.__toEnvInstalled = true;
 
                 window.GM = window.GM || {
                     info: { script: { version: '3.3.3' } },
@@ -314,9 +337,6 @@ class MainActivity : AppCompatActivity() {
                     getValue: function(k, d) {
                         if (window.AndroidBridge) {
                             var raw = window.AndroidBridge.gmGet(k);
-                            if ((!raw || raw === 'null') && k === 'movie-data') {
-                                raw = window.AndroidBridge.gmGet('last_movie_payload');
-                            }
                             if (raw && raw !== 'null') {
                                 try { return Promise.resolve(JSON.parse(raw)); } catch(e) {}
                             }
@@ -357,15 +377,17 @@ class MainActivity : AppCompatActivity() {
                     if (window.AndroidBridge) window.AndroidBridge.setPointerHand(!!clickable);
                 }, {passive: true});
 
-                var lastHref = location.href;
-                setInterval(function() {
-                    if (location.href !== lastHref) {
-                        lastHref = location.href;
-                        if (window.AndroidBridge && window.AndroidBridge.reinjectScript) {
-                            window.AndroidBridge.reinjectScript();
+                if (location.hostname.indexOf('kinopoisk') !== -1) {
+                    var lastPath = location.pathname;
+                    setInterval(function() {
+                        if (location.pathname !== lastPath) {
+                            lastPath = location.pathname;
+                            if (window.AndroidBridge && window.AndroidBridge.reinjectScript) {
+                                window.AndroidBridge.reinjectScript();
+                            }
                         }
-                    }
-                }, 1000);
+                    }, 1000);
+                }
             })();
         """.trimIndent()
     }
@@ -376,7 +398,18 @@ class MainActivity : AppCompatActivity() {
             val bytes = assets.open("tape-operator.user.js").readBytes()
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             webView.evaluateJavascript(
-                "try { eval(new TextDecoder().decode(Uint8Array.from(atob('$b64'), c => c.charCodeAt(0)))); } catch(e) { console.error('TO_ERR:', e); }",
+                """
+                (function() {
+                    var key = location.href;
+                    if (window.__toLastInjectedHref === key) return;
+                    window.__toLastInjectedHref = key;
+                    try {
+                        eval(new TextDecoder().decode(Uint8Array.from(atob('$b64'), c => c.charCodeAt(0))));
+                    } catch(e) {
+                        console.error('TO_ERR:', e);
+                    }
+                })();
+                """.trimIndent(),
                 null
             )
         } catch (_: Exception) {}
@@ -397,7 +430,7 @@ class MainActivity : AppCompatActivity() {
                 loadWithOverviewMode = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             }
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -486,7 +519,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                view?.evaluateJavascript(buildEnvScript(), null)
+                view?.evaluateJavascript(buildEarlyEnvScript(), null)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -494,7 +527,7 @@ class MainActivity : AppCompatActivity() {
                 val pageUrl = url ?: ""
                 tabTitleView.text = (view?.title ?: pageUrl).take(22)
 
-                view?.evaluateJavascript(buildEnvScript(), null)
+                view?.evaluateJavascript(buildEarlyEnvScript(), null)
 
                 if (pageUrl.contains("kinopoisk.ru") || pageUrl.contains("tapeop.dev") || pageUrl.contains("tapeoperator.surge.sh")) {
                     injectUserScriptFromAssets(view)
