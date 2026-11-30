@@ -50,39 +50,14 @@ class MainActivity : AppCompatActivity() {
     private val cursorStep = 28f
     private var isPointerHand = false
 
+    @Volatile
+    private var lastMoviePayloadJson: String = ""
+
     data class TabItem(
         val webView: WebView,
         val tabView: LinearLayout,
         val titleView: TextView
     )
-
-    private fun createArrowCursorBitmap(isHand: Boolean): Bitmap {
-        val size = 48
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
-            style = Paint.Style.FILL
-        }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            style = Paint.Style.STROKE
-            strokeWidth = 3.5f
-        }
-        val path = Path().apply {
-            moveTo(4f, 4f)
-            lineTo(4f, 36f)
-            lineTo(13f, 27f)
-            lineTo(20f, 42f)
-            lineTo(26f, 39f)
-            lineTo(19f, 24f)
-            lineTo(31f, 24f)
-            close()
-        }
-        canvas.drawPath(path, fillPaint)
-        canvas.drawPath(path, strokePaint)
-        return bmp
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,6 +65,7 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(true)
 
         prefs = getSharedPreferences("tape_operator_prefs", Context.MODE_PRIVATE)
+        lastMoviePayloadJson = prefs.getString("last_movie_payload", "") ?: ""
 
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#121212"))
@@ -182,6 +158,38 @@ class MainActivity : AppCompatActivity() {
         createAndSelectTab("https://www.kinopoisk.ru/")
     }
 
+    private fun createArrowCursorBitmap(isHand: Boolean): Bitmap {
+        val size = 48
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val path = Path().apply {
+            moveTo(4f, 4f)
+            lineTo(4f, 36f)
+            lineTo(13f, 28f)
+            lineTo(20f, 42f)
+            lineTo(25f, 39f)
+            lineTo(18f, 25f)
+            lineTo(30f, 25f)
+            close()
+        }
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f
+        }
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
+            style = Paint.Style.FILL
+        }
+
+        canvas.drawPath(path, fillPaint)
+        canvas.drawPath(path, strokePaint)
+        return bmp
+    }
+
     private fun activeWebView(): WebView? {
         return if (activeTabIndex in tabs.indices) tabs[activeTabIndex].webView else null
     }
@@ -195,11 +203,20 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun gmSet(key: String, value: String) {
             prefs.edit().putString("gm_$key", value).apply()
+            if (value.contains("kinopoisk") || value.contains("tmdb") || value.contains("imdb") || value.contains("id")) {
+                lastMoviePayloadJson = value
+                prefs.edit().putString("last_movie_payload", value).apply()
+            }
         }
 
         @JavascriptInterface
         fun gmGet(key: String): String {
             return prefs.getString("gm_$key", "null") ?: "null"
+        }
+
+        @JavascriptInterface
+        fun getLastMoviePayload(): String {
+            return lastMoviePayloadJson
         }
 
         @JavascriptInterface
@@ -335,7 +352,6 @@ class MainActivity : AppCompatActivity() {
                     return WebResourceResponse("text/plain", "UTF-8", null)
                 }
 
-                // Снятие CSP только на Kinopoisk (tapeop.dev не перехватываем, чтобы не нарушать его загрузку)
                 if (request?.isForMainFrame == true && lowerUrl.contains("kinopoisk.ru")) {
                     try {
                         val conn = URL(rawUrl).openConnection() as HttpURLConnection
@@ -371,7 +387,7 @@ class MainActivity : AppCompatActivity() {
                         window.__toEnvInstalled = true;
 
                         window.GM = window.GM || {
-                            info: { script: { version: '3.4.1' } },
+                            info: { script: { version: '3.3.3' } },
                             setValue: function(k, v) {
                                 if (window.AndroidBridge) window.AndroidBridge.gmSet(k, JSON.stringify(v));
                                 return Promise.resolve();
@@ -428,6 +444,29 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }, 1000);
+
+                        if (location.hostname.indexOf('tapeop.dev') !== -1 || location.hostname.indexOf('tapeoperator.surge.sh') !== -1) {
+                            var initAttempts = 0;
+                            var initTimer = setInterval(function() {
+                                initAttempts++;
+                                if (window.__toPlayerStarted || initAttempts > 40) {
+                                    clearInterval(initTimer);
+                                    return;
+                                }
+                                if (typeof globalThis.init === 'function' && window.AndroidBridge) {
+                                    var raw = window.AndroidBridge.getLastMoviePayload();
+                                    if (raw && raw.length > 2) {
+                                        window.__toPlayerStarted = true;
+                                        clearInterval(initTimer);
+                                        try {
+                                            globalThis.init(JSON.parse(raw), '3.3.3');
+                                        } catch (err) {
+                                            console.error('TO_INIT_ERR:', err);
+                                        }
+                                    }
+                                }
+                            }, 250);
+                        }
                     })();
                 """.trimIndent()
 
@@ -492,7 +531,7 @@ class MainActivity : AppCompatActivity() {
                     if (cursorY >= rootLayout.height - 80f) {
                         wv?.scrollBy(0, 140)
                     } else {
-                        cursorY = (cursorY + cursorStep).coerceAtMost((rootLayout.height - 48).toFloat())
+                        cursorY = (cursorY + cursorStep).coerceAtMost((rootLayout.height - 44).toFloat())
                         updateCursorPosition()
                         dispatchHoverEvent(wv)
                     }
@@ -505,7 +544,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    cursorX = (cursorX + cursorStep).coerceAtMost((rootLayout.width - 48).toFloat())
+                    cursorX = (cursorX + cursorStep).coerceAtMost((rootLayout.width - 44).toFloat())
                     updateCursorPosition()
                     dispatchHoverEvent(wv)
                     return true
@@ -545,8 +584,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun simulateClickAtCursor() {
         val now = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX + 4f, cursorY + 4f, 0)
-        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cursorX + 4f, cursorY + 4f, 0)
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX + 10f, cursorY + 10f, 0)
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cursorX + 10f, cursorY + 10f, 0)
         rootLayout.dispatchTouchEvent(down)
         rootLayout.dispatchTouchEvent(up)
         down.recycle()
