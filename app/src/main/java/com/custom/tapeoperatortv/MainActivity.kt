@@ -8,7 +8,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
@@ -31,7 +30,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -139,8 +137,8 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(mainColumn)
 
         cursorView = ImageView(this).apply {
-            setImageDrawable(BitmapDrawable(resources, createArrowCursorBitmap(Color.WHITE)))
-            layoutParams = FrameLayout.LayoutParams(42, 42)
+            setImageBitmap(createArrowCursorBitmap(false))
+            layoutParams = FrameLayout.LayoutParams(48, 48)
             elevation = 100f
         }
         rootLayout.addView(cursorView)
@@ -156,20 +154,14 @@ class MainActivity : AppCompatActivity() {
         createAndSelectTab("https://www.kinopoisk.ru/")
     }
 
-    private fun createArrowCursorBitmap(fillColor: Int): Bitmap {
+    private fun createArrowCursorBitmap(isHand: Boolean): Bitmap {
         val size = 48
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
 
-        val path = Path().apply {
-            moveTo(4f, 4f)
-            lineTo(4f, 36f)
-            lineTo(13f, 28f)
-            lineTo(20f, 42f)
-            lineTo(26f, 39f)
-            lineTo(19f, 25f)
-            lineTo(31f, 25f)
-            close()
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
+            style = Paint.Style.FILL
         }
 
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -177,9 +169,16 @@ class MainActivity : AppCompatActivity() {
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = fillColor
-            style = Paint.Style.FILL
+
+        val path = Path().apply {
+            moveTo(4f, 4f)
+            lineTo(4f, 36f)
+            lineTo(13f, 27f)
+            lineTo(20f, 42f)
+            lineTo(26f, 39f)
+            lineTo(19f, 24f)
+            lineTo(31f, 24f)
+            close()
         }
 
         canvas.drawPath(path, fillPaint)
@@ -200,6 +199,9 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun gmSet(key: String, value: String) {
             prefs.edit().putString("gm_$key", value).apply()
+            if (value.contains("kinopoisk")) {
+                prefs.edit().putString("gm_last_movie_payload", value).apply()
+            }
         }
 
         @JavascriptInterface
@@ -224,8 +226,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isPointerHand != isHand) {
                     isPointerHand = isHand
-                    val color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
-                    cursorView.setImageDrawable(BitmapDrawable(resources, createArrowCursorBitmap(color)))
+                    cursorView.setImageBitmap(createArrowCursorBitmap(isHand))
                 }
             }
         }
@@ -234,10 +235,15 @@ class MainActivity : AppCompatActivity() {
         fun gmFetch(url: String): String {
             return try {
                 val conn = URL(url).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
                 conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.inputStream.bufferedReader().readText()
+                conn.setRequestProperty("Origin", "https://tapeop.dev")
+                conn.setRequestProperty("Referer", "https://tapeop.dev/")
+                conn.setRequestProperty("Accept", "application/json, text/plain, */*")
+                conn.connectTimeout = 10000
+                conn.readTimeout = 10000
+                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                stream?.bufferedReader()?.readText() ?: ""
             } catch (_: Exception) {
                 ""
             }
@@ -336,13 +342,12 @@ class MainActivity : AppCompatActivity() {
                 val rawUrl = request?.url?.toString() ?: ""
                 val lowerUrl = rawUrl.lowercase()
 
-                // 1. Базовая блокировка рекламы
                 val adDomains = listOf("doubleclick.net", "googlesyndication.com", "yandex.ru/ads", "an.yandex.ru", "adfox.ru")
                 if (adDomains.any { lowerUrl.contains(it) }) {
                     return WebResourceResponse("text/plain", "UTF-8", null)
                 }
 
-                // 2. Снятие CSP-заголовков на Kinopoisk для инъекции оригинального скрипта
+                // Снятие CSP только на Kinopoisk
                 if (request?.isForMainFrame == true && lowerUrl.contains("kinopoisk.ru")) {
                     try {
                         val conn = URL(rawUrl).openConnection() as HttpURLConnection
@@ -364,41 +369,6 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Exception) {}
                 }
 
-                // 3. Обход ERR_HTTP2_PROTOCOL_ERROR для запросов к api.kinobox.tv через HTTP/1.1
-                if (lowerUrl.contains("api.kinobox.tv")) {
-                    val method = request?.method ?: "GET"
-                    if (method.equals("OPTIONS", ignoreCase = true)) {
-                        val corsHeaders = mapOf(
-                            "Access-Control-Allow-Origin" to "*",
-                            "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
-                            "Access-Control-Allow-Headers" to "*"
-                        )
-                        return WebResourceResponse("text/plain", "UTF-8", 204, "No Content", corsHeaders, ByteArrayInputStream(ByteArray(0)))
-                    }
-                    if (method.equals("GET", ignoreCase = true)) {
-                        try {
-                            val conn = URL(rawUrl).openConnection() as HttpURLConnection
-                            conn.requestMethod = "GET"
-                            conn.connectTimeout = 10000
-                            conn.readTimeout = 10000
-                            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                            conn.setRequestProperty("Referer", "https://tapeop.dev/")
-                            conn.setRequestProperty("Origin", "https://tapeop.dev")
-                            conn.connect()
-                            val status = conn.responseCode
-                            val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: ByteArrayInputStream(ByteArray(0)))
-                            val bodyBytes = stream.readBytes()
-                            val corsHeaders = mutableMapOf(
-                                "Access-Control-Allow-Origin" to "*",
-                                "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
-                                "Access-Control-Allow-Headers" to "*"
-                            )
-                            val mime = conn.contentType?.substringBefore(";")?.trim() ?: "application/json"
-                            return WebResourceResponse(mime, "UTF-8", status, "OK", corsHeaders, ByteArrayInputStream(bodyBytes))
-                        } catch (_: Exception) {}
-                    }
-                }
-
                 return super.shouldInterceptRequest(view, request)
             }
 
@@ -411,6 +381,48 @@ class MainActivity : AppCompatActivity() {
                     (function() {
                         if (window.__toEnvInstalled) return;
                         window.__toEnvInstalled = true;
+
+                        // Полифилл Array.prototype.at и String.prototype.at для старых WebView
+                        if (!Array.prototype.at) {
+                            Array.prototype.at = function(n) {
+                                n = Math.trunc(n) || 0;
+                                if (n < 0) n += this.length;
+                                if (n < 0 || n >= this.length) return undefined;
+                                return this[n];
+                            };
+                        }
+                        if (!String.prototype.at) {
+                            String.prototype.at = function(n) {
+                                n = Math.trunc(n) || 0;
+                                if (n < 0) n += this.length;
+                                if (n < 0 || n >= this.length) return undefined;
+                                return this.charAt(n);
+                            };
+                        }
+
+                        // Проксирование запросов kinobox.tv через HTTP/1.1 (обход ERR_HTTP2_PROTOCOL_ERROR)
+                        var origFetch = window.fetch;
+                        if (origFetch) {
+                            window.fetch = function(input, init) {
+                                var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                                if (reqUrl.indexOf('kinobox.tv') !== -1 && window.AndroidBridge && window.AndroidBridge.gmFetch) {
+                                    return new Promise(function(resolve, reject) {
+                                        setTimeout(function() {
+                                            var body = window.AndroidBridge.gmFetch(reqUrl);
+                                            if (body && body.length > 0) {
+                                                resolve(new Response(body, {
+                                                    status: 200,
+                                                    headers: { 'Content-Type': 'application/json' }
+                                                }));
+                                            } else {
+                                                reject(new TypeError('Failed to fetch kinobox via bridge'));
+                                            }
+                                        }, 10);
+                                    });
+                                }
+                                return origFetch.apply(this, arguments);
+                            };
+                        }
 
                         window.GM = window.GM || {
                             info: { script: { version: '3.3.3' } },
@@ -534,7 +546,7 @@ class MainActivity : AppCompatActivity() {
                     if (cursorY >= rootLayout.height - 80f) {
                         wv?.scrollBy(0, 140)
                     } else {
-                        cursorY = (cursorY + cursorStep).coerceAtMost((rootLayout.height - 44).toFloat())
+                        cursorY = (cursorY + cursorStep).coerceAtMost((rootLayout.height - 48).toFloat())
                         updateCursorPosition()
                         dispatchHoverEvent(wv)
                     }
@@ -547,7 +559,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    cursorX = (cursorX + cursorStep).coerceAtMost((rootLayout.width - 44).toFloat())
+                    cursorX = (cursorX + cursorStep).coerceAtMost((rootLayout.width - 48).toFloat())
                     updateCursorPosition()
                     dispatchHoverEvent(wv)
                     return true
@@ -587,8 +599,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun simulateClickAtCursor() {
         val now = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX + 10f, cursorY + 10f, 0)
-        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cursorX + 10f, cursorY + 10f, 0)
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX + 6f, cursorY + 6f, 0)
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cursorX + 6f, cursorY + 6f, 0)
         rootLayout.dispatchTouchEvent(down)
         rootLayout.dispatchTouchEvent(up)
         down.recycle()
