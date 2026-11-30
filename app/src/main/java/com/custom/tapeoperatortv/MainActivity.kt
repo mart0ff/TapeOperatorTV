@@ -3,7 +3,11 @@ package com.custom.tapeoperatortv
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
@@ -52,10 +56,37 @@ class MainActivity : AppCompatActivity() {
         val titleView: TextView
     )
 
+    private fun createArrowCursorBitmap(isHand: Boolean): Bitmap {
+        val size = 48
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f
+        }
+        val path = Path().apply {
+            moveTo(4f, 4f)
+            lineTo(4f, 36f)
+            lineTo(13f, 27f)
+            lineTo(20f, 42f)
+            lineTo(26f, 39f)
+            lineTo(19f, 24f)
+            lineTo(31f, 24f)
+            close()
+        }
+        canvas.drawPath(path, fillPaint)
+        canvas.drawPath(path, strokePaint)
+        return bmp
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Включаем отладку WebView для chrome://inspect/#devices
         WebView.setWebContentsDebuggingEnabled(true)
 
         prefs = getSharedPreferences("tape_operator_prefs", Context.MODE_PRIVATE)
@@ -72,7 +103,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Верхняя панель вкладок
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#1E1E1E"))
@@ -134,11 +164,9 @@ class MainActivity : AppCompatActivity() {
         mainColumn.addView(webContainer)
         rootLayout.addView(mainColumn)
 
-        // Виртуальный курсор для TV-пульта
         cursorView = ImageView(this).apply {
-            setImageResource(android.R.drawable.ic_menu_mylocation)
-            setColorFilter(Color.WHITE)
-            layoutParams = FrameLayout.LayoutParams(44, 44)
+            setImageBitmap(createArrowCursorBitmap(false))
+            layoutParams = FrameLayout.LayoutParams(48, 48)
             elevation = 100f
         }
         rootLayout.addView(cursorView)
@@ -191,7 +219,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isPointerHand != isHand) {
                     isPointerHand = isHand
-                    cursorView.setColorFilter(if (isHand) Color.parseColor("#FF5500") else Color.WHITE)
+                    cursorView.setImageBitmap(createArrowCursorBitmap(isHand))
                 }
             }
         }
@@ -302,14 +330,13 @@ class MainActivity : AppCompatActivity() {
                 val rawUrl = request?.url?.toString() ?: ""
                 val lowerUrl = rawUrl.lowercase()
 
-                // Базовая блокировка рекламы и трекеров
                 val adDomains = listOf("doubleclick.net", "googlesyndication.com", "yandex.ru/ads", "an.yandex.ru", "adfox.ru")
                 if (adDomains.any { lowerUrl.contains(it) }) {
                     return WebResourceResponse("text/plain", "UTF-8", null)
                 }
 
-                // Снятие CSP-заголовков на Kinopoisk и Tape Operator для работы скрипта
-                if (request?.isForMainFrame == true && (lowerUrl.contains("kinopoisk.ru") || lowerUrl.contains("tapeop.dev") || lowerUrl.contains("tapeoperator.surge.sh"))) {
+                // Снятие CSP только на Kinopoisk (tapeop.dev не перехватываем, чтобы не нарушать его загрузку)
+                if (request?.isForMainFrame == true && lowerUrl.contains("kinopoisk.ru")) {
                     try {
                         val conn = URL(rawUrl).openConnection() as HttpURLConnection
                         conn.instanceFollowRedirects = true
@@ -338,7 +365,6 @@ class MainActivity : AppCompatActivity() {
                 val pageUrl = url ?: ""
                 tabTitleView.text = (view?.title ?: pageUrl).take(22)
 
-                // Среда Tampermonkey + отслеживание курсора и переходов
                 val envScript = """
                     (function() {
                         if (window.__toEnvInstalled) return;
@@ -466,7 +492,7 @@ class MainActivity : AppCompatActivity() {
                     if (cursorY >= rootLayout.height - 80f) {
                         wv?.scrollBy(0, 140)
                     } else {
-                        cursorY = (cursorY + cursorStep).coerceAtMost((rootLayout.height - 44).toFloat())
+                        cursorY = (cursorY + cursorStep).coerceAtMost((rootLayout.height - 48).toFloat())
                         updateCursorPosition()
                         dispatchHoverEvent(wv)
                     }
@@ -479,7 +505,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    cursorX = (cursorX + cursorStep).coerceAtMost((rootLayout.width - 44).toFloat())
+                    cursorX = (cursorX + cursorStep).coerceAtMost((rootLayout.width - 48).toFloat())
                     updateCursorPosition()
                     dispatchHoverEvent(wv)
                     return true
@@ -519,8 +545,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun simulateClickAtCursor() {
         val now = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX + 10f, cursorY + 10f, 0)
-        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cursorX + 10f, cursorY + 10f, 0)
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX + 4f, cursorY + 4f, 0)
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cursorX + 4f, cursorY + 4f, 0)
         rootLayout.dispatchTouchEvent(down)
         rootLayout.dispatchTouchEvent(up)
         down.recycle()
