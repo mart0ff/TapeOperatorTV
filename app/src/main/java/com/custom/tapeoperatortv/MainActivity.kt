@@ -395,8 +395,9 @@ class MainActivity : AppCompatActivity() {
                     // Загружаем оригинальный скрипт Tape Operator на стороне Android (в обход CSP Кинопоиска)
                    if (pageUrl.contains("kinopoisk.ru") || pageUrl.contains("tapeop.dev")) {
                         try {
-                            val scriptCode = assets.open("tape-operator.user.js").bufferedReader().readText()
-                            view?.evaluateJavascript(scriptCode, null)
+                            val bytes = assets.open("tape-operator.user.js").readBytes()
+                            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                            view?.evaluateJavascript("eval(decodeURIComponent(escape(atob('$b64'))));", null)
                         } catch (_: Exception) {}
                     }
                 }
