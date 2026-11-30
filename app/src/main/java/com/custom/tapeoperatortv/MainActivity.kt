@@ -172,7 +172,9 @@ class MainActivity : AppCompatActivity() {
             window.GM_deleteValue = window.GM.deleteValue;
             window.GM_openInTab = window.GM.openInTab;
             window.GM_xmlhttpRequest = window.GM.xmlHttpRequest;
-            window.GM_getResourceURL = function() { return ''; };
+            window.GM_getResourceURL = function() {
+    return 'data:image/svg+xml;utf8,<svg xmlns="http://w3.org" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><line x1="8" y1="14" x2="16" y2="14"/></svg>';
+};
             
             // 4. Смена курсора (стрелка / указательный палец)
             if (!window.__cursorTrackerAdded) {
@@ -193,7 +195,15 @@ class MainActivity : AppCompatActivity() {
                         window.AndroidBridge.setPointerHand(clickable);
                     }
                 }, {passive: true});
-            }
+          var lastHref = location.href;
+            setInterval(function() {
+                if (location.href !== lastHref) {
+                    lastHref = location.href;
+                    if (window.AndroidBridge && window.AndroidBridge.reinjectScript) {
+                        window.AndroidBridge.reinjectScript();
+                    }
+                }
+            }, 1000);  }
         })();
     """.trimIndent()
 
@@ -240,7 +250,16 @@ class MainActivity : AppCompatActivity() {
                 ""
             }
         }
-            }    
+          @JavascriptInterface
+        fun reinjectScript() {
+            runOnUiThread {
+                try {
+                    val bytes = assets.open("tape-operator.user.js").readBytes()
+                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                    activeWebView()?.evaluateJavascript("eval(decodeURIComponent(escape(atob('$b64'))));", null)
+                } catch (_: Exception) {}
+            }
+        }   }    
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
