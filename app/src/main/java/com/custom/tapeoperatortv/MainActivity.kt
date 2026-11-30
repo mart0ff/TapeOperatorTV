@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
@@ -30,6 +31,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -50,9 +52,6 @@ class MainActivity : AppCompatActivity() {
     private val cursorStep = 28f
     private var isPointerHand = false
 
-    @Volatile
-    private var lastMoviePayloadJson: String = ""
-
     data class TabItem(
         val webView: WebView,
         val tabView: LinearLayout,
@@ -65,7 +64,6 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(true)
 
         prefs = getSharedPreferences("tape_operator_prefs", Context.MODE_PRIVATE)
-        lastMoviePayloadJson = prefs.getString("last_movie_payload", "") ?: ""
 
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#121212"))
@@ -141,8 +139,8 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(mainColumn)
 
         cursorView = ImageView(this).apply {
-            setImageBitmap(createArrowCursorBitmap(false))
-            layoutParams = FrameLayout.LayoutParams(48, 48)
+            setImageDrawable(BitmapDrawable(resources, createArrowCursorBitmap(Color.WHITE)))
+            layoutParams = FrameLayout.LayoutParams(42, 42)
             elevation = 100f
         }
         rootLayout.addView(cursorView)
@@ -158,7 +156,7 @@ class MainActivity : AppCompatActivity() {
         createAndSelectTab("https://www.kinopoisk.ru/")
     }
 
-    private fun createArrowCursorBitmap(isHand: Boolean): Bitmap {
+    private fun createArrowCursorBitmap(fillColor: Int): Bitmap {
         val size = 48
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
@@ -168,20 +166,19 @@ class MainActivity : AppCompatActivity() {
             lineTo(4f, 36f)
             lineTo(13f, 28f)
             lineTo(20f, 42f)
-            lineTo(25f, 39f)
-            lineTo(18f, 25f)
-            lineTo(30f, 25f)
+            lineTo(26f, 39f)
+            lineTo(19f, 25f)
+            lineTo(31f, 25f)
             close()
         }
 
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = 3.5f
+            strokeWidth = 3f
         }
-
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
+            color = fillColor
             style = Paint.Style.FILL
         }
 
@@ -203,20 +200,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun gmSet(key: String, value: String) {
             prefs.edit().putString("gm_$key", value).apply()
-            if (value.contains("kinopoisk") || value.contains("tmdb") || value.contains("imdb") || value.contains("id")) {
-                lastMoviePayloadJson = value
-                prefs.edit().putString("last_movie_payload", value).apply()
-            }
         }
 
         @JavascriptInterface
         fun gmGet(key: String): String {
             return prefs.getString("gm_$key", "null") ?: "null"
-        }
-
-        @JavascriptInterface
-        fun getLastMoviePayload(): String {
-            return lastMoviePayloadJson
         }
 
         @JavascriptInterface
@@ -236,7 +224,8 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isPointerHand != isHand) {
                     isPointerHand = isHand
-                    cursorView.setImageBitmap(createArrowCursorBitmap(isHand))
+                    val color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
+                    cursorView.setImageDrawable(BitmapDrawable(resources, createArrowCursorBitmap(color)))
                 }
             }
         }
@@ -347,11 +336,13 @@ class MainActivity : AppCompatActivity() {
                 val rawUrl = request?.url?.toString() ?: ""
                 val lowerUrl = rawUrl.lowercase()
 
+                // 1. Базовая блокировка рекламы
                 val adDomains = listOf("doubleclick.net", "googlesyndication.com", "yandex.ru/ads", "an.yandex.ru", "adfox.ru")
                 if (adDomains.any { lowerUrl.contains(it) }) {
                     return WebResourceResponse("text/plain", "UTF-8", null)
                 }
 
+                // 2. Снятие CSP-заголовков на Kinopoisk для инъекции оригинального скрипта
                 if (request?.isForMainFrame == true && lowerUrl.contains("kinopoisk.ru")) {
                     try {
                         val conn = URL(rawUrl).openConnection() as HttpURLConnection
@@ -371,6 +362,41 @@ class MainActivity : AppCompatActivity() {
                         val status = if (conn.responseCode in 200..299) conn.responseCode else 200
                         return WebResourceResponse("text/html", "UTF-8", status, "OK", headers, conn.inputStream)
                     } catch (_: Exception) {}
+                }
+
+                // 3. Обход ERR_HTTP2_PROTOCOL_ERROR для запросов к api.kinobox.tv через HTTP/1.1
+                if (lowerUrl.contains("api.kinobox.tv")) {
+                    val method = request?.method ?: "GET"
+                    if (method.equals("OPTIONS", ignoreCase = true)) {
+                        val corsHeaders = mapOf(
+                            "Access-Control-Allow-Origin" to "*",
+                            "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
+                            "Access-Control-Allow-Headers" to "*"
+                        )
+                        return WebResourceResponse("text/plain", "UTF-8", 204, "No Content", corsHeaders, ByteArrayInputStream(ByteArray(0)))
+                    }
+                    if (method.equals("GET", ignoreCase = true)) {
+                        try {
+                            val conn = URL(rawUrl).openConnection() as HttpURLConnection
+                            conn.requestMethod = "GET"
+                            conn.connectTimeout = 10000
+                            conn.readTimeout = 10000
+                            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                            conn.setRequestProperty("Referer", "https://tapeop.dev/")
+                            conn.setRequestProperty("Origin", "https://tapeop.dev")
+                            conn.connect()
+                            val status = conn.responseCode
+                            val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: ByteArrayInputStream(ByteArray(0)))
+                            val bodyBytes = stream.readBytes()
+                            val corsHeaders = mutableMapOf(
+                                "Access-Control-Allow-Origin" to "*",
+                                "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
+                                "Access-Control-Allow-Headers" to "*"
+                            )
+                            val mime = conn.contentType?.substringBefore(";")?.trim() ?: "application/json"
+                            return WebResourceResponse(mime, "UTF-8", status, "OK", corsHeaders, ByteArrayInputStream(bodyBytes))
+                        } catch (_: Exception) {}
+                    }
                 }
 
                 return super.shouldInterceptRequest(view, request)
@@ -444,29 +470,6 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }, 1000);
-
-                        if (location.hostname.indexOf('tapeop.dev') !== -1 || location.hostname.indexOf('tapeoperator.surge.sh') !== -1) {
-                            var initAttempts = 0;
-                            var initTimer = setInterval(function() {
-                                initAttempts++;
-                                if (window.__toPlayerStarted || initAttempts > 40) {
-                                    clearInterval(initTimer);
-                                    return;
-                                }
-                                if (typeof globalThis.init === 'function' && window.AndroidBridge) {
-                                    var raw = window.AndroidBridge.getLastMoviePayload();
-                                    if (raw && raw.length > 2) {
-                                        window.__toPlayerStarted = true;
-                                        clearInterval(initTimer);
-                                        try {
-                                            globalThis.init(JSON.parse(raw), '3.3.3');
-                                        } catch (err) {
-                                            console.error('TO_INIT_ERR:', err);
-                                        }
-                                    }
-                                }
-                            }, 250);
-                        }
                     })();
                 """.trimIndent()
 
