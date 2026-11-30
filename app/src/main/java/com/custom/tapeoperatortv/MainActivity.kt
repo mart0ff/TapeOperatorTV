@@ -60,7 +60,6 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         WebView.setWebContentsDebuggingEnabled(true)
-
         prefs = getSharedPreferences("tape_operator_prefs", Context.MODE_PRIVATE)
 
         rootLayout = FrameLayout(this).apply {
@@ -158,29 +157,25 @@ class MainActivity : AppCompatActivity() {
         val size = 48
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-
+        val path = Path().apply {
+            moveTo(4f, 4f)
+            lineTo(4f, 36f)
+            lineTo(13f, 28f)
+            lineTo(20f, 42f)
+            lineTo(26f, 39f)
+            lineTo(19f, 25f)
+            lineTo(31f, 25f)
+            close()
+        }
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (isHand) Color.parseColor("#FF5500") else Color.WHITE
             style = Paint.Style.FILL
         }
-
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = 3f
+            strokeWidth = 2.5f
         }
-
-        val path = Path().apply {
-            moveTo(4f, 4f)
-            lineTo(4f, 36f)
-            lineTo(13f, 27f)
-            lineTo(20f, 42f)
-            lineTo(26f, 39f)
-            lineTo(19f, 24f)
-            lineTo(31f, 24f)
-            close()
-        }
-
         canvas.drawPath(path, fillPaint)
         canvas.drawPath(path, strokePaint)
         return bmp
@@ -199,7 +194,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun gmSet(key: String, value: String) {
             prefs.edit().putString("gm_$key", value).apply()
-            if (value.contains("kinopoisk")) {
+            if (value.contains("kinopoisk") || value.contains("movie") || value.contains("tv")) {
                 prefs.edit().putString("gm_last_movie_payload", value).apply()
             }
         }
@@ -233,20 +228,28 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun gmFetch(url: String): String {
-            return try {
-                val conn = URL(url).openConnection() as HttpURLConnection
-                conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                conn.setRequestProperty("Origin", "https://tapeop.dev")
-                conn.setRequestProperty("Referer", "https://tapeop.dev/")
-                conn.setRequestProperty("Accept", "application/json, text/plain, */*")
-                conn.connectTimeout = 10000
-                conn.readTimeout = 10000
-                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-                stream?.bufferedReader()?.readText() ?: ""
-            } catch (_: Exception) {
-                ""
+            val urlsToTry = mutableListOf(url)
+            if (url.contains("api.kinobox.tv")) {
+                urlsToTry.add(url.replace("api.kinobox.tv", "kinobox.tv"))
             }
+            for (targetUrl in urlsToTry) {
+                try {
+                    val conn = URL(targetUrl).openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = true
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                    conn.setRequestProperty("Accept", "application/json, text/plain, */*")
+                    conn.setRequestProperty("Origin", "https://tapeop.dev")
+                    conn.setRequestProperty("Referer", "https://tapeop.dev/")
+                    conn.connectTimeout = 9000
+                    conn.readTimeout = 9000
+                    val code = conn.responseCode
+                    if (code in 200..299) {
+                        val text = conn.inputStream.bufferedReader().readText()
+                        if (text.isNotBlank()) return text
+                    }
+                } catch (_: Exception) {}
+            }
+            return ""
         }
 
         @JavascriptInterface
@@ -255,6 +258,116 @@ class MainActivity : AppCompatActivity() {
                 injectUserScriptFromAssets(activeWebView())
             }
         }
+    }
+
+    private fun buildEnvScript(): String {
+        return """
+            (function() {
+                if (window.__toEnvInstalled) return;
+                window.__toEnvInstalled = true;
+
+                if (!Array.prototype.at) {
+                    Array.prototype.at = function(n) {
+                        n = Math.trunc(n) || 0;
+                        if (n < 0) n += this.length;
+                        if (n < 0 || n >= this.length) return undefined;
+                        return this[n];
+                    };
+                }
+                if (!String.prototype.at) {
+                    String.prototype.at = function(n) {
+                        n = Math.trunc(n) || 0;
+                        if (n < 0) n += this.length;
+                        if (n < 0 || n >= this.length) return undefined;
+                        return this.charAt(n);
+                    };
+                }
+
+                var origFetch = window.fetch;
+                window.fetch = function(input, init) {
+                    var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                    if (u.indexOf('kinobox.tv') !== -1 && window.AndroidBridge && window.AndroidBridge.gmFetch) {
+                        return new Promise(function(resolve, reject) {
+                            setTimeout(function() {
+                                var body = window.AndroidBridge.gmFetch(u);
+                                if (body && body.length > 0) {
+                                    resolve(new Response(body, {
+                                        status: 200,
+                                        statusText: 'OK',
+                                        headers: { 'Content-Type': 'application/json' }
+                                    }));
+                                } else {
+                                    reject(new TypeError('Failed to fetch from gmFetch'));
+                                }
+                            }, 10);
+                        });
+                    }
+                    return origFetch.apply(this, arguments);
+                };
+
+                window.GM = window.GM || {
+                    info: { script: { version: '3.3.3' } },
+                    setValue: function(k, v) {
+                        if (window.AndroidBridge) window.AndroidBridge.gmSet(k, JSON.stringify(v));
+                        return Promise.resolve();
+                    },
+                    getValue: function(k, d) {
+                        if (window.AndroidBridge) {
+                            var raw = window.AndroidBridge.gmGet(k);
+                            if ((!raw || raw === 'null') && k === 'movie-data') {
+                                raw = window.AndroidBridge.gmGet('last_movie_payload');
+                            }
+                            if (raw && raw !== 'null') {
+                                try { return Promise.resolve(JSON.parse(raw)); } catch(e) {}
+                            }
+                        }
+                        return Promise.resolve(d);
+                    },
+                    deleteValue: function(k) {
+                        if (window.AndroidBridge) window.AndroidBridge.gmDelete(k);
+                        return Promise.resolve();
+                    },
+                    openInTab: function(u) {
+                        if (window.AndroidBridge) window.AndroidBridge.openNewTab(u);
+                        else window.location.href = u;
+                    },
+                    xmlHttpRequest: function(opts) {
+                        setTimeout(function() {
+                            var resText = window.AndroidBridge ? window.AndroidBridge.gmFetch(opts.url) : '';
+                            if (opts.onload) {
+                                opts.onload({ status: resText ? 200 : 500, responseText: resText });
+                            }
+                        }, 10);
+                    }
+                };
+                window.GM_info = window.GM.info;
+                window.unsafeWindow = window;
+                window.GM_setValue = window.GM.setValue;
+                window.GM_getValue = window.GM.getValue;
+                window.GM_deleteValue = window.GM.deleteValue;
+                window.GM_openInTab = window.GM.openInTab;
+                window.GM_xmlhttpRequest = window.GM.xmlHttpRequest;
+                window.GM_getResourceURL = function() {
+                    return 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><line x1="8" y1="14" x2="16" y2="14"/></svg>';
+                };
+
+                document.addEventListener('mousemove', function(e) {
+                    var el = document.elementFromPoint(e.clientX, e.clientY);
+                    var clickable = el && (el.tagName === 'A' || el.tagName === 'BUTTON' || el.onclick || window.getComputedStyle(el).cursor === 'pointer');
+                    if (window.AndroidBridge) window.AndroidBridge.setPointerHand(!!clickable);
+                }, {passive: true});
+
+                var lastHref = location.href;
+                setInterval(function() {
+                    if (location.href !== lastHref) {
+                        lastHref = location.href;
+                        if (window.AndroidBridge && window.AndroidBridge.reinjectScript) {
+                            window.AndroidBridge.reinjectScript();
+                        }
+                    }
+                }, 1000);
+            })();
+        """.trimIndent()
     }
 
     private fun injectUserScriptFromAssets(webView: WebView?) {
@@ -347,7 +460,6 @@ class MainActivity : AppCompatActivity() {
                     return WebResourceResponse("text/plain", "UTF-8", null)
                 }
 
-                // Снятие CSP только на Kinopoisk
                 if (request?.isForMainFrame == true && lowerUrl.contains("kinopoisk.ru")) {
                     try {
                         val conn = URL(rawUrl).openConnection() as HttpURLConnection
@@ -372,120 +484,17 @@ class MainActivity : AppCompatActivity() {
                 return super.shouldInterceptRequest(view, request)
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                view?.evaluateJavascript(buildEnvScript(), null)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 val pageUrl = url ?: ""
                 tabTitleView.text = (view?.title ?: pageUrl).take(22)
 
-                val envScript = """
-                    (function() {
-                        if (window.__toEnvInstalled) return;
-                        window.__toEnvInstalled = true;
-
-                        // Полифилл Array.prototype.at и String.prototype.at для старых WebView
-                        if (!Array.prototype.at) {
-                            Array.prototype.at = function(n) {
-                                n = Math.trunc(n) || 0;
-                                if (n < 0) n += this.length;
-                                if (n < 0 || n >= this.length) return undefined;
-                                return this[n];
-                            };
-                        }
-                        if (!String.prototype.at) {
-                            String.prototype.at = function(n) {
-                                n = Math.trunc(n) || 0;
-                                if (n < 0) n += this.length;
-                                if (n < 0 || n >= this.length) return undefined;
-                                return this.charAt(n);
-                            };
-                        }
-
-                        // Проксирование запросов kinobox.tv через HTTP/1.1 (обход ERR_HTTP2_PROTOCOL_ERROR)
-                        var origFetch = window.fetch;
-                        if (origFetch) {
-                            window.fetch = function(input, init) {
-                                var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
-                                if (reqUrl.indexOf('kinobox.tv') !== -1 && window.AndroidBridge && window.AndroidBridge.gmFetch) {
-                                    return new Promise(function(resolve, reject) {
-                                        setTimeout(function() {
-                                            var body = window.AndroidBridge.gmFetch(reqUrl);
-                                            if (body && body.length > 0) {
-                                                resolve(new Response(body, {
-                                                    status: 200,
-                                                    headers: { 'Content-Type': 'application/json' }
-                                                }));
-                                            } else {
-                                                reject(new TypeError('Failed to fetch kinobox via bridge'));
-                                            }
-                                        }, 10);
-                                    });
-                                }
-                                return origFetch.apply(this, arguments);
-                            };
-                        }
-
-                        window.GM = window.GM || {
-                            info: { script: { version: '3.3.3' } },
-                            setValue: function(k, v) {
-                                if (window.AndroidBridge) window.AndroidBridge.gmSet(k, JSON.stringify(v));
-                                return Promise.resolve();
-                            },
-                            getValue: function(k, d) {
-                                if (window.AndroidBridge) {
-                                    var raw = window.AndroidBridge.gmGet(k);
-                                    if (raw && raw !== 'null') {
-                                        try { return Promise.resolve(JSON.parse(raw)); } catch(e) {}
-                                    }
-                                }
-                                return Promise.resolve(d);
-                            },
-                            deleteValue: function(k) {
-                                if (window.AndroidBridge) window.AndroidBridge.gmDelete(k);
-                                return Promise.resolve();
-                            },
-                            openInTab: function(u) {
-                                if (window.AndroidBridge) window.AndroidBridge.openNewTab(u);
-                                else window.location.href = u;
-                            },
-                            xmlHttpRequest: function(opts) {
-                                setTimeout(function() {
-                                    var resText = window.AndroidBridge ? window.AndroidBridge.gmFetch(opts.url) : '';
-                                    if (opts.onload) {
-                                        opts.onload({ status: resText ? 200 : 500, responseText: resText });
-                                    }
-                                }, 10);
-                            }
-                        };
-                        window.GM_info = window.GM.info;
-                        window.unsafeWindow = window;
-                        window.GM_setValue = window.GM.setValue;
-                        window.GM_getValue = window.GM.getValue;
-                        window.GM_deleteValue = window.GM.deleteValue;
-                        window.GM_openInTab = window.GM.openInTab;
-                        window.GM_xmlhttpRequest = window.GM.xmlHttpRequest;
-                        window.GM_getResourceURL = function() {
-                            return 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><line x1="8" y1="14" x2="16" y2="14"/></svg>';
-                        };
-
-                        document.addEventListener('mousemove', function(e) {
-                            var el = document.elementFromPoint(e.clientX, e.clientY);
-                            var clickable = el && (el.tagName === 'A' || el.tagName === 'BUTTON' || el.onclick || window.getComputedStyle(el).cursor === 'pointer');
-                            if (window.AndroidBridge) window.AndroidBridge.setPointerHand(!!clickable);
-                        }, {passive: true});
-
-                        var lastHref = location.href;
-                        setInterval(function() {
-                            if (location.href !== lastHref) {
-                                lastHref = location.href;
-                                if (window.AndroidBridge && window.AndroidBridge.reinjectScript) {
-                                    window.AndroidBridge.reinjectScript();
-                                }
-                            }
-                        }, 1000);
-                    })();
-                """.trimIndent()
-
-                view?.evaluateJavascript(envScript, null)
+                view?.evaluateJavascript(buildEnvScript(), null)
 
                 if (pageUrl.contains("kinopoisk.ru") || pageUrl.contains("tapeop.dev") || pageUrl.contains("tapeoperator.surge.sh")) {
                     injectUserScriptFromAssets(view)
@@ -546,7 +555,7 @@ class MainActivity : AppCompatActivity() {
                     if (cursorY >= rootLayout.height - 80f) {
                         wv?.scrollBy(0, 140)
                     } else {
-                        cursorY = (cursorY + cursorStep).coerceAtMost((rootLayout.height - 48).toFloat())
+                        cursorY = (cursorY + cursorStep).coerceAtMost((rootLayout.height - 44).toFloat())
                         updateCursorPosition()
                         dispatchHoverEvent(wv)
                     }
@@ -559,7 +568,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    cursorX = (cursorX + cursorStep).coerceAtMost((rootLayout.width - 48).toFloat())
+                    cursorX = (cursorX + cursorStep).coerceAtMost((rootLayout.width - 44).toFloat())
                     updateCursorPosition()
                     dispatchHoverEvent(wv)
                     return true
@@ -599,8 +608,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun simulateClickAtCursor() {
         val now = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX + 6f, cursorY + 6f, 0)
-        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cursorX + 6f, cursorY + 6f, 0)
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, cursorX + 10f, cursorY + 10f, 0)
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, cursorX + 10f, cursorY + 10f, 0)
         rootLayout.dispatchTouchEvent(down)
         rootLayout.dispatchTouchEvent(up)
         down.recycle()
