@@ -404,6 +404,23 @@ class MainActivity : AppCompatActivity() {
                 if (adDomains.any { reqUrl.contains(it) }) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
+              val rawUrl = request?.url?.toString() ?: ""
+                if (request?.isForMainFrame == true && (rawUrl.contains("kinopoisk.ru") || rawUrl.contains("tapeop.dev"))) {
+                    try {
+                        val conn = java.net.URL(rawUrl).openConnection() as java.net.HttpURLConnection
+                        conn.instanceFollowRedirects = true
+                        request.requestHeaders?.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                        conn.connect()
+                        val headers = mutableMapOf<String, String>()
+                        conn.headerFields?.forEach { (k, v) ->
+                            if (k != null && !k.equals("Content-Security-Policy", true) && !k.equals("Content-Security-Policy-Report-Only", true)) {
+                                headers[k] = v.joinToString(", ")
+                            }
+                        }
+                        val status = if (conn.responseCode in 200..299) conn.responseCode else 200
+                        return WebResourceResponse("text/html", "UTF-8", status, "OK", headers, conn.inputStream)
+                    } catch (_: Exception) {}
+                }  
                 return super.shouldInterceptRequest(view, request)
             }
 
