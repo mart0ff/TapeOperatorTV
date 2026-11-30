@@ -527,5 +527,3 @@ class MainActivity : AppCompatActivity() {
         up.recycle()
     }
 }
-MainActivity.txt
-MainActivity.txt. На экране.
