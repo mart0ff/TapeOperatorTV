@@ -257,7 +257,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val bytes = assets.open("tape-operator.user.js").readBytes()
                     val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                    activeWebView()?.evaluateJavascript("try { eval(decodeURIComponent(escape(atob('$b64')))); } catch(e) { alert('TO: ' + e.message); }", null)
+                    activeWebView()?.evaluateJavascript("eval(new TextDecoder().decode(Uint8Array.from(atob('$b64'), c => c.charCodeAt(0))));", null)
                 } catch (_: Exception) {}
             }
         }   }    
@@ -417,7 +417,7 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val bytes = assets.open("tape-operator.user.js").readBytes()
                             val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                            view?.evaluateJavascript("try { eval(decodeURIComponent(escape(atob('$b64')))); } catch(e) { alert('TO: ' + e.message); }", null)
+                            view?.evaluateJavascript("eval(new TextDecoder().decode(Uint8Array.from(atob('$b64'), c => c.charCodeAt(0))));", null)
                         } catch (_: Exception) {}
                     }
                 }
