@@ -290,10 +290,12 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            clearCache(true)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
+                cacheMode = WebSettings.LOAD_NO_CACHE
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 mediaPlaybackRequiresUserGesture = false
@@ -357,6 +359,7 @@ class MainActivity : AppCompatActivity() {
                 val rawUrl = request?.url?.toString() ?: ""
                 val lowerUrl = rawUrl.lowercase()
 
+                // Базовая блокировка рекламы
                 val adDomains = listOf(
                     "doubleclick.net",
                     "googlesyndication.com",
@@ -368,6 +371,7 @@ class MainActivity : AppCompatActivity() {
                     return WebResourceResponse("text/plain", "UTF-8", null)
                 }
 
+                // Внедряем полифиллы + неперезаписываемый перехват fetch и XHR прямо в utils.js
                 if ((lowerUrl.contains("tapeop.dev") || lowerUrl.contains("tapeoperator.surge.sh")) && lowerUrl.contains("utils.js")) {
                     try {
                         val conn = URL(rawUrl).openConnection() as HttpURLConnection
@@ -381,6 +385,7 @@ class MainActivity : AppCompatActivity() {
                         val combinedJs = buildEarlyPolyfillAndFetchJs() + "\n" + originalJs
                         val headers = mapOf(
                             "Access-Control-Allow-Origin" to "*",
+                            "Cache-Control" to "no-store, no-cache, must-revalidate",
                             "Content-Type" to "application/javascript; charset=utf-8"
                         )
                         return WebResourceResponse(
@@ -394,6 +399,7 @@ class MainActivity : AppCompatActivity() {
                     } catch (_: Exception) {}
                 }
 
+                // Снятие CSP на Кинопоиске для работы пользовательского скрипта
                 if (request?.isForMainFrame == true && lowerUrl.contains("kinopoisk.ru")) {
                     try {
                         val conn = URL(rawUrl).openConnection() as HttpURLConnection
@@ -654,14 +660,17 @@ class MainActivity : AppCompatActivity() {
                     };
                 }
 
-                // 1. Перехват fetch для kinobox.tv
+                // 1. Неперезаписываемый перехват window.fetch для любого формата URL (String, URL, Request)
                 var origFetch = window.fetch;
-                window.fetch = function(input, init) {
+                var wrappedFetch = function(input, init) {
                     var u = '';
-                    if (typeof input === 'string') u = input;
-                    else if (input && typeof input.url === 'string') u = input.url;
+                    try {
+                        if (typeof input === 'string') u = input;
+                        else if (input && typeof input.url === 'string') u = input.url;
+                        else if (input) u = String(input);
+                    } catch (e) {}
 
-                    if (u && u.indexOf('kinobox.tv') !== -1) {
+                    if (u && u.indexOf('kinobox') !== -1) {
                         console.log('[TO Bridge] Intercepted Kinobox Fetch:', u);
                         return new Promise(function(resolve, reject) {
                             setTimeout(function() {
@@ -681,8 +690,17 @@ class MainActivity : AppCompatActivity() {
                     }
                     return origFetch ? origFetch.apply(this, arguments) : Promise.reject(new Error('No fetch'));
                 };
+                try {
+                    Object.defineProperty(window, 'fetch', {
+                        get: function() { return wrappedFetch; },
+                        set: function(fn) { origFetch = fn; },
+                        configurable: true
+                    });
+                } catch (e) {
+                    window.fetch = wrappedFetch;
+                }
 
-                // 2. Перехват XMLHttpRequest (XHR) для kinobox.tv
+                // 2. Перехват XMLHttpRequest (XHR) для kinobox
                 var origOpen = XMLHttpRequest.prototype.open;
                 var origSend = XMLHttpRequest.prototype.send;
                 XMLHttpRequest.prototype.open = function(method, url) {
@@ -691,7 +709,7 @@ class MainActivity : AppCompatActivity() {
                 };
                 XMLHttpRequest.prototype.send = function(body) {
                     var u = this.__toUrl || '';
-                    if (u.indexOf('kinobox.tv') !== -1) {
+                    if (u.indexOf('kinobox') !== -1) {
                         var self = this;
                         console.log('[TO Bridge] Intercepted Kinobox XHR:', u);
                         setTimeout(function() {
