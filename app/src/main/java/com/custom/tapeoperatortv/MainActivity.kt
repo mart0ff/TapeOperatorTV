@@ -30,7 +30,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -233,34 +232,21 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun gmFetch(url: String): String {
-            val candidates = mutableListOf(url)
-            if (url.contains("api.kinobox.tv")) {
-                candidates.add(url.replace("https://api.kinobox.tv", "https://kinobox.tv"))
-                candidates.add(url.replace("https://api.kinobox.tv", "http://api.kinobox.tv"))
+            return try {
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+                conn.connectTimeout = 10000
+                conn.readTimeout = 10000
+                if (conn.responseCode in 200..299) {
+                    conn.inputStream.bufferedReader().readText()
+                } else ""
+            } catch (_: Exception) {
+                ""
             }
-            for (targetUrl in candidates) {
-                try {
-                    val conn = URL(targetUrl).openConnection() as HttpURLConnection
-                    conn.instanceFollowRedirects = true
-                    conn.setRequestProperty(
-                        "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-                    )
-                    conn.setRequestProperty("Accept", "application/json, text/plain, */*")
-                    if (targetUrl.contains("kinobox.tv")) {
-                        conn.setRequestProperty("Origin", "https://tapeop.dev")
-                        conn.setRequestProperty("Referer", "https://tapeop.dev/")
-                    }
-                    conn.connectTimeout = 10000
-                    conn.readTimeout = 10000
-                    val code = conn.responseCode
-                    if (code in 200..299) {
-                        val text = conn.inputStream.bufferedReader().readText()
-                        if (text.isNotEmpty()) return text
-                    }
-                } catch (_: Exception) {}
-            }
-            return ""
         }
 
         @JavascriptInterface
@@ -290,18 +276,17 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            clearCache(true)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
-                cacheMode = WebSettings.LOAD_NO_CACHE
+                cacheMode = WebSettings.LOAD_DEFAULT
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 userAgentString =
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             }
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -371,35 +356,7 @@ class MainActivity : AppCompatActivity() {
                     return WebResourceResponse("text/plain", "UTF-8", null)
                 }
 
-                // Внедряем полифиллы + неперезаписываемый перехват fetch и XHR прямо в utils.js
-                if ((lowerUrl.contains("tapeop.dev") || lowerUrl.contains("tapeoperator.surge.sh")) && lowerUrl.contains("utils.js")) {
-                    try {
-                        val conn = URL(rawUrl).openConnection() as HttpURLConnection
-                        conn.instanceFollowRedirects = true
-                        conn.setRequestProperty(
-                            "User-Agent",
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-                        )
-                        conn.connect()
-                        val originalJs = conn.inputStream.bufferedReader().readText()
-                        val combinedJs = buildEarlyPolyfillAndFetchJs() + "\n" + originalJs
-                        val headers = mapOf(
-                            "Access-Control-Allow-Origin" to "*",
-                            "Cache-Control" to "no-store, no-cache, must-revalidate",
-                            "Content-Type" to "application/javascript; charset=utf-8"
-                        )
-                        return WebResourceResponse(
-                            "application/javascript",
-                            "UTF-8",
-                            200,
-                            "OK",
-                            headers,
-                            ByteArrayInputStream(combinedJs.toByteArray(Charsets.UTF_8))
-                        )
-                    } catch (_: Exception) {}
-                }
-
-                // Снятие CSP на Кинопоиске для работы пользовательского скрипта
+                // Снятие CSP только на главной странице Кинопоиска, чтобы скрипт мог встраиваться
                 if (request?.isForMainFrame == true && lowerUrl.contains("kinopoisk.ru")) {
                     try {
                         val conn = URL(rawUrl).openConnection() as HttpURLConnection
@@ -424,25 +381,19 @@ class MainActivity : AppCompatActivity() {
                 return super.shouldInterceptRequest(view, request)
             }
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                view?.evaluateJavascript(buildEarlyPolyfillAndFetchJs(), null)
-            }
-
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 val pageUrl = url ?: ""
                 tabTitleView.text = (view?.title ?: pageUrl).take(22)
 
-                view?.evaluateJavascript(buildEarlyPolyfillAndFetchJs(), null)
-
+                // Среда Tampermonkey (как в расширении на ПК) + отслеживание курсора
                 val envScript = """
                     (function() {
                         if (window.__toEnvInstalled) return;
                         window.__toEnvInstalled = true;
 
                         window.GM = window.GM || {
-                            info: { script: { version: '3.3.3' } },
+                            info: { script: { version: '3.4.1' } },
                             setValue: function(k, v) {
                                 if (window.AndroidBridge) window.AndroidBridge.gmSet(k, JSON.stringify(v));
                                 return Promise.resolve();
@@ -635,102 +586,5 @@ class MainActivity : AppCompatActivity() {
         rootLayout.dispatchTouchEvent(up)
         down.recycle()
         up.recycle()
-    }
-
-    private fun buildEarlyPolyfillAndFetchJs(): String {
-        return """
-            (function() {
-                if (window.__toEarlyInstalled) return;
-                window.__toEarlyInstalled = true;
-
-                if (!Array.prototype.at) {
-                    Array.prototype.at = function(n) {
-                        n = Math.trunc(n) || 0;
-                        if (n < 0) n += this.length;
-                        if (n < 0 || n >= this.length) return undefined;
-                        return this[n];
-                    };
-                }
-                if (!String.prototype.at) {
-                    String.prototype.at = function(n) {
-                        n = Math.trunc(n) || 0;
-                        if (n < 0) n += this.length;
-                        if (n < 0 || n >= this.length) return undefined;
-                        return this.charAt(n);
-                    };
-                }
-
-                // 1. Неперезаписываемый перехват window.fetch для любого формата URL (String, URL, Request)
-                var origFetch = window.fetch;
-                var wrappedFetch = function(input, init) {
-                    var u = '';
-                    try {
-                        if (typeof input === 'string') u = input;
-                        else if (input && typeof input.url === 'string') u = input.url;
-                        else if (input) u = String(input);
-                    } catch (e) {}
-
-                    if (u && u.indexOf('kinobox') !== -1) {
-                        console.log('[TO Bridge] Intercepted Kinobox Fetch:', u);
-                        return new Promise(function(resolve, reject) {
-                            setTimeout(function() {
-                                var body = (window.AndroidBridge && window.AndroidBridge.gmFetch) ? window.AndroidBridge.gmFetch(u) : '';
-                                console.log('[TO Bridge] gmFetch Fetch len:', body ? body.length : 0);
-                                if (body && body.length > 0) {
-                                    resolve(new Response(body, {
-                                        status: 200,
-                                        statusText: 'OK',
-                                        headers: { 'Content-Type': 'application/json; charset=utf-8' }
-                                    }));
-                                } else {
-                                    reject(new TypeError('Kinobox unreachable (check TUN VPN)'));
-                                }
-                            }, 10);
-                        });
-                    }
-                    return origFetch ? origFetch.apply(this, arguments) : Promise.reject(new Error('No fetch'));
-                };
-                try {
-                    Object.defineProperty(window, 'fetch', {
-                        get: function() { return wrappedFetch; },
-                        set: function(fn) { origFetch = fn; },
-                        configurable: true
-                    });
-                } catch (e) {
-                    window.fetch = wrappedFetch;
-                }
-
-                // 2. Перехват XMLHttpRequest (XHR) для kinobox
-                var origOpen = XMLHttpRequest.prototype.open;
-                var origSend = XMLHttpRequest.prototype.send;
-                XMLHttpRequest.prototype.open = function(method, url) {
-                    this.__toUrl = (typeof url === 'string') ? url : String(url || '');
-                    return origOpen.apply(this, arguments);
-                };
-                XMLHttpRequest.prototype.send = function(body) {
-                    var u = this.__toUrl || '';
-                    if (u.indexOf('kinobox') !== -1) {
-                        var self = this;
-                        console.log('[TO Bridge] Intercepted Kinobox XHR:', u);
-                        setTimeout(function() {
-                            var resText = (window.AndroidBridge && window.AndroidBridge.gmFetch) ? window.AndroidBridge.gmFetch(u) : '';
-                            console.log('[TO Bridge] gmFetch XHR len:', resText ? resText.length : 0);
-                            if (resText && resText.length > 0) {
-                                Object.defineProperty(self, 'status', { get: function() { return 200; } });
-                                Object.defineProperty(self, 'readyState', { get: function() { return 4; } });
-                                Object.defineProperty(self, 'responseText', { get: function() { return resText; } });
-                                Object.defineProperty(self, 'response', { get: function() { return resText; } });
-                                if (typeof self.onreadystatechange === 'function') self.onreadystatechange();
-                                if (typeof self.onload === 'function') self.onload();
-                            } else {
-                                if (typeof self.onerror === 'function') self.onerror(new Error('Kinobox XHR failed'));
-                            }
-                        }, 10);
-                        return;
-                    }
-                    return origSend.apply(this, arguments);
-                };
-            })();
-        """.trimIndent() + "\n"
     }
 }
